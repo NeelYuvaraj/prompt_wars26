@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Upload } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { CAMPUS_LOCATIONS, ITEM_CATEGORIES } from '../shared/types';
+import { StatusBanner } from '../components/StatusBanner';
+import { ImageUploadField } from '../components/ImageUploadField';
 
 export function ReportFoundPage() {
   const { user, refreshUnreadCount } = useAuth();
@@ -19,30 +20,9 @@ export function ReportFoundPage() {
   const [visibleCharacteristics, setVisibleCharacteristics] = useState('');
   const [storageLocation, setStorageLocation] = useState('Science Library Security Desk');
   const [imageFile, setImageFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] || null;
-    if (!file) {
-      setImageFile(null);
-      setPreviewUrl(null);
-      return;
-    }
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setError('Please select a JPEG, PNG, or WebP image.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setError('Image must be under 5MB.');
-      return;
-    }
-    setError(null);
-    setImageFile(file);
-    setPreviewUrl(URL.createObjectURL(file));
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,14 +87,7 @@ export function ReportFoundPage() {
         </div>
       )}
 
-      {error && (
-        <div
-          role="alert"
-          className="bg-rose-500/10 border border-rose-500/30 text-rose-200 px-4 py-3 rounded-lg text-sm"
-        >
-          {error}
-        </div>
-      )}
+      <StatusBanner variant="error" message={error} />
 
       <form
         onSubmit={handleSubmit}
@@ -132,7 +105,7 @@ export function ReportFoundPage() {
               value={itemName}
               onChange={(e) => setItemName(e.target.value)}
               placeholder="e.g. Black Nylon Backpack"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
           <div>
@@ -143,7 +116,7 @@ export function ReportFoundPage() {
               id="found-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
             >
               {ITEM_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
@@ -165,7 +138,7 @@ export function ReportFoundPage() {
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Describe exterior condition and where exactly you found it..."
-            className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
           />
         </div>
 
@@ -180,7 +153,7 @@ export function ReportFoundPage() {
               required
               value={foundAt}
               onChange={(e) => setFoundAt(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
             />
           </div>
           <div>
@@ -191,7 +164,7 @@ export function ReportFoundPage() {
               id="found-location"
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
             >
               {CAMPUS_LOCATIONS.map((loc) => (
                 <option key={loc} value={loc}>
@@ -214,7 +187,7 @@ export function ReportFoundPage() {
               value={primaryColor}
               onChange={(e) => setPrimaryColor(e.target.value)}
               placeholder="e.g. Black, Silver, Charcoal"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
           <div>
@@ -227,7 +200,7 @@ export function ReportFoundPage() {
               value={brand}
               onChange={(e) => setBrand(e.target.value)}
               placeholder="e.g. Unbranded or visible logo"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
         </div>
@@ -243,7 +216,7 @@ export function ReportFoundPage() {
               value={visibleCharacteristics}
               onChange={(e) => setVisibleCharacteristics(e.target.value)}
               placeholder="e.g. Silver zippers, front compartment, mesh bottle pocket"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
           <div>
@@ -257,39 +230,20 @@ export function ReportFoundPage() {
               value={storageLocation}
               onChange={(e) => setStorageLocation(e.target.value)}
               placeholder="e.g. Student Union Lost & Found Desk"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
         </div>
 
-        <div>
-          <label htmlFor="found-image" className="block text-xs font-medium text-slate-300 mb-1.5">
-            Found Item Photo (JPEG, PNG, or WebP, max 5MB)
-          </label>
-          <label
-            htmlFor="found-image"
-            className="flex flex-col items-center justify-center border border-dashed border-white/[0.16] hover:border-indigo-500/50 rounded-lg p-5 cursor-pointer bg-[#090A0D] transition-colors"
-          >
-            <Upload className="w-5 h-5 text-indigo-400 mb-1.5" />
-            <span className="text-xs text-slate-300">
-              {imageFile ? imageFile.name : 'Upload photo for automated visual matching'}
-            </span>
-            <input
-              id="found-image"
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              onChange={handleFileChange}
-              className="sr-only"
-            />
-          </label>
-          {previewUrl && (
-            <img
-              src={previewUrl}
-              alt="Selected found item preview"
-              className="mt-3 h-40 w-auto rounded-lg border border-white/[0.08] object-cover"
-            />
-          )}
-        </div>
+        <ImageUploadField
+          id="found-image"
+          label="Found Item Photo (JPEG, PNG, or WebP, max 5MB)"
+          emptyPrompt="Upload photo for automated visual matching"
+          previewAlt="Selected found item preview"
+          file={imageFile}
+          onFileSelect={setImageFile}
+          onValidationError={setError}
+        />
 
         <div className="pt-2 flex items-center justify-end gap-3">
           <Link

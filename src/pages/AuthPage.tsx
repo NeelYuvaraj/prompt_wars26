@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LogOut, Shield, UserCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { StatusBanner } from '../components/StatusBanner';
 
 const DEMO_ACCOUNTS = [
   {
@@ -93,14 +94,7 @@ export function AuthPage() {
         </p>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="bg-rose-500/10 border border-rose-500/30 text-rose-200 px-4 py-3 rounded-lg text-sm"
-        >
-          {error}
-        </div>
-      )}
+      <StatusBanner variant="error" message={error} />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         {/* Left Column: Active Profile OR Login/Signup Form */}
@@ -121,15 +115,15 @@ export function AuthPage() {
 
               <dl className="grid grid-cols-2 gap-4 pt-4 border-t border-white/[0.08] text-sm">
                 <div>
-                  <dt className="text-xs text-slate-500">Campus ID</dt>
+                  <dt className="text-xs text-slate-400">Campus ID</dt>
                   <dd className="text-slate-200 font-mono mt-0.5">{user.campus_id || 'Not set'}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-slate-500">Department</dt>
+                  <dt className="text-xs text-slate-400">Department</dt>
                   <dd className="text-slate-200 mt-0.5">{user.department || 'General Campus'}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-slate-500">Account Type</dt>
+                  <dt className="text-xs text-slate-400">Account Type</dt>
                   <dd className="text-slate-200 mt-0.5">
                     {user.is_demo ? 'Demo Seeded Account' : 'Registered Account'}
                   </dd>
@@ -149,16 +143,22 @@ export function AuthPage() {
                   onClick={() => void logout()}
                   className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-[#181B24] hover:bg-[#202430] text-slate-200 border border-white/[0.1] rounded-lg transition-colors"
                 >
-                  <LogOut className="w-4 h-4" />
+                  <LogOut className="w-4 h-4" aria-hidden="true" />
                   <span>Sign Out</span>
                 </button>
               </div>
             </div>
           ) : (
             <div className="space-y-6">
-              <div className="inline-flex p-1 bg-[#090A0D] border border-white/[0.08] rounded-lg">
+              <div
+                role="tablist"
+                aria-label="Authentication mode"
+                className="inline-flex p-1 bg-[#090A0D] border border-white/[0.08] rounded-lg"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={mode === 'login'}
                   onClick={() => setMode('login')}
                   className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors ${
                     mode === 'login' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -168,6 +168,8 @@ export function AuthPage() {
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={mode === 'signup'}
                   onClick={() => setMode('signup')}
                   className={`px-4 py-1.5 text-xs font-medium rounded-md transition-colors ${
                     mode === 'signup'
@@ -324,7 +326,7 @@ export function AuthPage() {
                       <span className="text-xs text-indigo-300">{acc.roleLabel}</span>
                     </div>
                     <p className="text-xs text-slate-400 mt-0.5">{acc.note}</p>
-                    <p className="text-[11px] font-mono text-slate-500 mt-1">{acc.email}</p>
+                    <p className="text-[11px] font-mono text-slate-400 mt-1">{acc.email}</p>
                   </div>
 
                   <button

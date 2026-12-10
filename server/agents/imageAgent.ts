@@ -1,9 +1,21 @@
 import crypto from 'node:crypto';
-import { ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type, type GoogleGenAI } from '@google/genai';
+import { z } from 'zod';
 import { config } from '../config.ts';
-import { db } from '../db.ts';
+import { db, type DatabaseStore } from '../db.ts';
 import { getGeminiClient, withGeminiRetry } from '../geminiClient.ts';
 import type { ImageAnalysisRecord } from '../../src/shared/types.ts';
+
+const geminiImageJsonSchema = z.object({
+  object_type: z.string().trim().optional().default(''),
+  category: z.string().trim().optional().default(''),
+  primary_color: z.string().trim().optional().default(''),
+  secondary_color: z.string().trim().optional().default(''),
+  brand_markings: z.string().trim().optional().default(''),
+  shape: z.string().trim().optional().default(''),
+  visible_features: z.array(z.string().trim()).optional().default([]),
+  distinctive_characteristics: z.array(z.string().trim()).optional().default([]),
+});
 
 export interface AnalyzeImageInput {
   buffer?: Buffer;
@@ -17,6 +29,8 @@ export interface AnalyzeImageInput {
     brand: string;
     description: string;
   };
+  store?: DatabaseStore;
+  aiClient?: GoogleGenAI | null;
 }
 
 export function computeImageHash(buffer: Buffer): string {
@@ -27,6 +41,7 @@ export async function runImageIntelligenceAgent(
   input: AnalyzeImageInput
 ): Promise<{ analysis: ImageAnalysisRecord | null; reusedCache: boolean; durationMs: number }> {
   const start = Date.now();
+  const store = input.store || db;
 
   if (!input.imageUrl && !input.buffer) {
     return { analysis: null, reusedCache: false, durationMs: Date.now() - start };
@@ -39,12 +54,12 @@ export async function runImageIntelligenceAgent(
       : crypto.createHash('sha256').update(input.imageUrl || '').digest('hex'));
 
   // Reuse cached image analysis if we already analysed this exact image
-  const cached = await db.getImageAnalysisByHash(hash);
+  const cached = await store.getImageAnalysisByHash(hash);
   if (cached) {
     return { analysis: cached, reusedCache: true, durationMs: Date.now() - start };
   }
 
-  const ai = getGeminiClient();
+  const ai = input.aiClient !== undefined ? input.aiClient : getGeminiClient();
 
   if (ai && input.buffer && input.mimeType) {
     try {
@@ -71,8 +86,14 @@ export async function runImageIntelligenceAgent(
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                object_type: { type: Type.STRING, description: 'Specific object type (e.g. Commuter Backpack)' },
-                category: { type: Type.STRING, description: 'Campus category (e.g. Bags & Backpacks, Electronics)' },
+                object_type: {
+                  type: Type.STRING,
+                  description: 'Specific object type (e.g. Commuter Backpack)',
+                },
+                category: {
+                  type: Type.STRING,
+                  description: 'Campus category (e.g. Bags & Backpacks, Electronics)',
+                },
                 primary_color: { type: Type.STRING },
                 secondary_color: { type: Type.STRING },
                 brand_markings: { type: Type.STRING, description: 'Visible brand or Unbranded' },
@@ -95,8 +116,9 @@ export async function runImageIntelligenceAgent(
         })
       );
 
-      const parsed = JSON.parse((response.text ?? '{}').trim());
-      const saved = await db.saveImageAnalysis({
+      const rawJson = JSON.parse((response.text ?? '{}').trim());
+      const parsed = geminiImageJsonSchema.parse(rawJson);
+      const saved = await store.saveImageAnalysis({
         image_hash: hash,
         image_url: input.imageUrl || '',
         object_type: parsed.object_type || input.fallbackContext.itemName,
@@ -105,21 +127,19 @@ export async function runImageIntelligenceAgent(
         secondary_color: parsed.secondary_color || '',
         brand_markings: parsed.brand_markings || input.fallbackContext.brand || 'Unbranded',
         shape: parsed.shape || 'Standard silhouette',
-        visible_features: Array.isArray(parsed.visible_features) ? parsed.visible_features : [],
-        distinctive_characteristics: Array.isArray(parsed.distinctive_characteristics)
-          ? parsed.distinctive_characteristics
-          : [],
+        visible_features: parsed.visible_features.filter(Boolean),
+        distinctive_characteristics: parsed.distinctive_characteristics.filter(Boolean),
         ai_mode: 'gemini',
         model_used: config.geminiModel,
       });
 
       return { analysis: saved, reusedCache: false, durationMs: Date.now() - start };
     } catch {
-      // Fall back cleanly to metadata extraction if Gemini Vision has a temporary 503 outage
+      // Fall back cleanly to metadata extraction if Gemini Vision has a temporary outage
     }
   }
 
-  // Labelled Demo AI Mode when GEMINI_API_KEY is not configured
+  // Labelled Demo AI Mode when GEMINI_API_KEY is not configured or unavailable
   const ctx = input.fallbackContext;
   const words = ctx.description
     .split(/[.,;]+/)
@@ -127,7 +147,7 @@ export async function runImageIntelligenceAgent(
     .filter((s) => s.length > 4)
     .slice(0, 3);
 
-  const saved = await db.saveImageAnalysis({
+  const saved = await store.saveImageAnalysis({
     image_hash: hash,
     image_url: input.imageUrl || '',
     object_type: ctx.itemName,
@@ -137,7 +157,9 @@ export async function runImageIntelligenceAgent(
     brand_markings: ctx.brand || 'Unbranded',
     shape: `${ctx.category} form factor`,
     visible_features: words.length > 0 ? words : [ctx.primaryColor, ctx.category].filter(Boolean),
-    distinctive_characteristics: ctx.brand ? [`Brand: ${ctx.brand}`] : ['Standard campus item profile'],
+    distinctive_characteristics: ctx.brand
+      ? [`Brand: ${ctx.brand}`]
+      : ['Standard campus item profile'],
     ai_mode: 'demo-mock',
     model_used: 'demo-mock-vision',
   });

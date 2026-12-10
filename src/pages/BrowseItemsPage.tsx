@@ -2,11 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { api } from '../lib/api';
+import { filterAndSortBrowseItems, type BrowseKind, type DateRange } from '../lib/itemFilters';
 import { ItemImage } from '../components/ItemImage';
+import { StatusBanner } from '../components/StatusBanner';
 import { CAMPUS_LOCATIONS, ITEM_CATEGORIES, type FoundReport, type LostReport } from '../shared/types';
-
-type BrowseKind = 'all' | 'lost' | 'found';
-type DateRange = 'all' | '24h' | '7d' | '30d';
 
 export function BrowseItemsPage() {
   const [lost, setLost] = useState<LostReport[]>([]);
@@ -31,67 +30,17 @@ export function BrowseItemsPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  const combined = useMemo(() => {
-    const now = Date.now();
-    const maxAgeMs =
-      dateRange === '24h'
-        ? 24 * 3600 * 1000
-        : dateRange === '7d'
-          ? 7 * 24 * 3600 * 1000
-          : dateRange === '30d'
-            ? 30 * 24 * 3600 * 1000
-            : Infinity;
-
-    const rows = [
-      ...lost.map((item) => ({
-        kind: 'lost' as const,
-        id: item.id,
-        title: item.item_name,
-        category: item.category,
-        description: item.description,
-        location: item.location,
-        color: item.primary_color,
-        brand: item.brand,
-        image_url: item.image_url,
-        status: item.status,
-        eventAt: item.lost_at,
-        is_demo: item.is_demo,
-      })),
-      ...found.map((item) => ({
-        kind: 'found' as const,
-        id: item.id,
-        title: item.item_name,
-        category: item.category,
-        description: item.description,
-        location: item.location,
-        color: item.primary_color,
-        brand: item.brand,
-        image_url: item.image_url,
-        status: item.status,
-        eventAt: item.found_at,
-        is_demo: item.is_demo,
-      })),
-    ];
-
-    const q = search.trim().toLowerCase();
-
-    return rows
-      .filter((row) => {
-        if (kind !== 'all' && row.kind !== kind) return false;
-        if (categoryFilter !== 'all' && row.category !== categoryFilter) return false;
-        if (locationFilter !== 'all' && row.location !== locationFilter) return false;
-        if (maxAgeMs !== Infinity) {
-          const ts = Date.parse(row.eventAt);
-          if (!Number.isNaN(ts) && now - ts > maxAgeMs) return false;
-        }
-        if (q) {
-          const hay = `${row.title} ${row.description} ${row.color} ${row.brand} ${row.location}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => Date.parse(b.eventAt) - Date.parse(a.eventAt));
-  }, [lost, found, kind, categoryFilter, locationFilter, dateRange, search]);
+  const combined = useMemo(
+    () =>
+      filterAndSortBrowseItems(lost, found, {
+        kind,
+        category: categoryFilter,
+        location: locationFilter,
+        dateRange,
+        search,
+      }),
+    [lost, found, kind, categoryFilter, locationFilter, dateRange, search]
+  );
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
@@ -106,7 +55,6 @@ export function BrowseItemsPage() {
           </p>
         </div>
 
-        {/* Segmented Type Filter */}
         <div
           role="group"
           aria-label="Filter by report type"
@@ -116,6 +64,7 @@ export function BrowseItemsPage() {
             <button
               key={tab}
               type="button"
+              aria-pressed={kind === tab}
               onClick={() => setKind(tab)}
               className={`px-3.5 py-1.5 text-xs font-medium rounded-md capitalize whitespace-nowrap shrink-0 transition-colors ${
                 kind === tab ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -134,14 +83,17 @@ export function BrowseItemsPage() {
             Search items
           </label>
           <div className="relative">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search
+              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+              aria-hidden="true"
+            />
             <input
               id="browse-search"
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search name, color, brand..."
-              className="w-full pl-9 pr-3 py-2 text-sm bg-[#090A0D] border border-white/[0.1] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full pl-9 pr-3 py-2 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
         </div>
@@ -154,7 +106,7 @@ export function BrowseItemsPage() {
             id="browse-category"
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className="w-full px-3 py-2 text-sm bg-[#090A0D] border border-white/[0.1] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+            className="w-full px-3 py-2 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
           >
             <option value="all">All Categories</option>
             {ITEM_CATEGORIES.map((c) => (
@@ -173,7 +125,7 @@ export function BrowseItemsPage() {
             id="browse-location"
             value={locationFilter}
             onChange={(e) => setLocationFilter(e.target.value)}
-            className="w-full px-3 py-2 text-sm bg-[#090A0D] border border-white/[0.1] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+            className="w-full px-3 py-2 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
           >
             <option value="all">All Campus Locations</option>
             {CAMPUS_LOCATIONS.map((loc) => (
@@ -192,7 +144,7 @@ export function BrowseItemsPage() {
             id="browse-date"
             value={dateRange}
             onChange={(e) => setDateRange(e.target.value as DateRange)}
-            className="w-full px-3 py-2 text-sm bg-[#090A0D] border border-white/[0.1] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+            className="w-full px-3 py-2 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
           >
             <option value="all">Any Date</option>
             <option value="24h">Last 24 Hours</option>
@@ -202,11 +154,11 @@ export function BrowseItemsPage() {
         </div>
       </div>
 
-      {error && (
-        <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-200 p-4 rounded-lg text-sm">
-          {error}
-        </div>
-      )}
+      <StatusBanner variant="error" message={error} />
+
+      <div className="sr-only" aria-live="polite">
+        Showing {combined.length} matching campus items
+      </div>
 
       {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -276,7 +228,7 @@ export function BrowseItemsPage() {
                     {item.is_demo && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-slate-500">Demo record</span>
+                        <span className="text-slate-400">Demo record</span>
                       </>
                     )}
                   </div>

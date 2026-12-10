@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Lock, Upload } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { CAMPUS_LOCATIONS, ITEM_CATEGORIES } from '../shared/types';
+import { StatusBanner } from '../components/StatusBanner';
+import { ImageUploadField } from '../components/ImageUploadField';
 
 export function ReportLostPage() {
   const { user, refreshUnreadCount } = useAuth();
@@ -19,30 +21,9 @@ export function ReportLostPage() {
   const [distinctiveFeatures, setDistinctiveFeatures] = useState('');
   const [privateDetails, setPrivateDetails] = useState('');
   const [imageFile, setImageFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] || null;
-    if (!file) {
-      setImageFile(null);
-      setPreviewUrl(null);
-      return;
-    }
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setError('Please select a JPEG, PNG, or WebP image.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setError('Image must be under 5MB.');
-      return;
-    }
-    setError(null);
-    setImageFile(file);
-    setPreviewUrl(URL.createObjectURL(file));
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,14 +88,7 @@ export function ReportLostPage() {
         </div>
       )}
 
-      {error && (
-        <div
-          role="alert"
-          className="bg-rose-500/10 border border-rose-500/30 text-rose-200 px-4 py-3 rounded-lg text-sm"
-        >
-          {error}
-        </div>
-      )}
+      <StatusBanner variant="error" message={error} />
 
       <form
         onSubmit={handleSubmit}
@@ -132,7 +106,7 @@ export function ReportLostPage() {
               value={itemName}
               onChange={(e) => setItemName(e.target.value)}
               placeholder="e.g. Black Commuter Backpack"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
           <div>
@@ -143,7 +117,7 @@ export function ReportLostPage() {
               id="lost-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
             >
               {ITEM_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
@@ -165,7 +139,7 @@ export function ReportLostPage() {
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Describe appearance, size, material, and where it was last seen..."
-            className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
           />
         </div>
 
@@ -180,7 +154,7 @@ export function ReportLostPage() {
               required
               value={lostAt}
               onChange={(e) => setLostAt(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
             />
           </div>
           <div>
@@ -191,7 +165,7 @@ export function ReportLostPage() {
               id="lost-location"
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white focus:border-indigo-400"
             >
               {CAMPUS_LOCATIONS.map((loc) => (
                 <option key={loc} value={loc}>
@@ -214,7 +188,7 @@ export function ReportLostPage() {
               value={primaryColor}
               onChange={(e) => setPrimaryColor(e.target.value)}
               placeholder="e.g. Black, Silver, Navy"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
           <div>
@@ -227,7 +201,7 @@ export function ReportLostPage() {
               value={brand}
               onChange={(e) => setBrand(e.target.value)}
               placeholder="e.g. Sony, Herschel, Apple"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
             />
           </div>
         </div>
@@ -242,63 +216,44 @@ export function ReportLostPage() {
             value={distinctiveFeatures}
             onChange={(e) => setDistinctiveFeatures(e.target.value)}
             placeholder="e.g. Silver metal zippers, padded handle, minor scuff on bottom corner"
-            className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            className="w-full px-3.5 py-2.5 text-sm bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
           />
         </div>
 
-        {/* Confidential Private Verification Details */}
         <div className="p-4 bg-[#090A0D] border border-indigo-500/25 rounded-lg space-y-2">
           <label
             htmlFor="lost-private"
             className="flex items-center gap-2 text-xs font-semibold text-indigo-300"
           >
-            <Lock className="w-3.5 h-3.5" />
+            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Private Ownership Verification Details (Confidential)</span>
           </label>
-          <p className="text-xs text-slate-400">
+          <p id="lost-private-help" className="text-xs text-slate-400">
             Hidden from public browse and finders. Used only by the Verification Agent to generate
             ownership challenge questions (e.g. hidden contents, serial digits, internal sticker,
             keychain).
           </p>
           <textarea
             id="lost-private"
+            aria-describedby="lost-private-help"
             required
             rows={2}
             value={privateDetails}
             onChange={(e) => setPrivateDetails(e.target.value)}
             placeholder="e.g. Cobalt blue enamel compass keychain inside the front pocket and red Robotics Lab sticker inside laptop sleeve."
-            className="w-full px-3.5 py-2.5 text-sm bg-[#111319] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            className="w-full px-3.5 py-2.5 text-sm bg-[#111319] border border-white/[0.12] rounded-lg text-white placeholder-slate-400 focus:border-indigo-400"
           />
         </div>
 
-        <div>
-          <label htmlFor="lost-image" className="block text-xs font-medium text-slate-300 mb-1.5">
-            Reference Photo (JPEG, PNG, or WebP, max 5MB)
-          </label>
-          <label
-            htmlFor="lost-image"
-            className="flex flex-col items-center justify-center border border-dashed border-white/[0.16] hover:border-indigo-500/50 rounded-lg p-5 cursor-pointer bg-[#090A0D] transition-colors"
-          >
-            <Upload className="w-5 h-5 text-indigo-400 mb-1.5" />
-            <span className="text-xs text-slate-300">
-              {imageFile ? imageFile.name : 'Select an image file for Image Intelligence analysis'}
-            </span>
-            <input
-              id="lost-image"
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              onChange={handleFileChange}
-              className="sr-only"
-            />
-          </label>
-          {previewUrl && (
-            <img
-              src={previewUrl}
-              alt="Selected lost item preview"
-              className="mt-3 h-40 w-auto rounded-lg border border-white/[0.08] object-cover"
-            />
-          )}
-        </div>
+        <ImageUploadField
+          id="lost-image"
+          label="Reference Photo (JPEG, PNG, or WebP, max 5MB)"
+          emptyPrompt="Select an image file for Image Intelligence analysis"
+          previewAlt="Selected lost item preview"
+          file={imageFile}
+          onFileSelect={setImageFile}
+          onValidationError={setError}
+        />
 
         <div className="pt-2 flex items-center justify-end gap-3">
           <Link

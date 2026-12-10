@@ -1,4 +1,6 @@
-import { db } from '../db.ts';
+import type { GoogleGenAI } from '@google/genai';
+import { db, type DatabaseStore } from '../db.ts';
+import { HttpError } from '../validation.ts';
 import type {
   FoundReport,
   LostReport,
@@ -18,19 +20,29 @@ import {
   generatePrivateVerificationQuestions,
 } from './verificationAgent.ts';
 
-export async function orchestrateNewLostReport(input: {
-  user: UserProfile;
-  item_name: string;
-  category: string;
-  description: string;
-  lost_at: string;
-  location: string;
-  primary_color: string;
-  brand: string;
-  distinctive_features: string;
-  private_verification_details: string;
-  file?: { buffer: Buffer; originalname: string; mimetype: string };
-}): Promise<{ report: LostReport; matches: PotentialMatch[] }> {
+function assertOwnerOrStaff(reporterId: string, actor: UserProfile, message: string): void {
+  if (reporterId !== actor.id && actor.role !== 'admin' && actor.role !== 'staff') {
+    throw new HttpError(403, message);
+  }
+}
+
+export async function orchestrateNewLostReport(
+  input: {
+    user: UserProfile;
+    item_name: string;
+    category: string;
+    description: string;
+    lost_at: string;
+    location: string;
+    primary_color: string;
+    brand: string;
+    distinctive_features: string;
+    private_verification_details: string;
+    file?: { buffer: Buffer; originalname: string; mimetype: string };
+  },
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
+): Promise<{ report: LostReport; matches: PotentialMatch[] }> {
   const pipelineStart = Date.now();
 
   let imageUrl: string | null = null;
@@ -38,7 +50,7 @@ export async function orchestrateNewLostReport(input: {
 
   if (input.file) {
     imageHash = computeImageHash(input.file.buffer);
-    imageUrl = await db.uploadImage(input.file.buffer, input.file.originalname, input.file.mimetype);
+    imageUrl = await store.uploadImage(input.file.buffer, input.file.originalname, input.file.mimetype);
   }
 
   // Step 1: Image Intelligence Agent
@@ -54,9 +66,11 @@ export async function orchestrateNewLostReport(input: {
       brand: input.brand,
       description: input.description,
     },
+    store,
+    aiClient,
   });
 
-  const savedReport = await db.createLostReport({
+  const savedReport = await store.createLostReport({
     reporter_id: input.user.id,
     reporter_name: input.user.full_name,
     item_name: input.item_name,
@@ -76,7 +90,7 @@ export async function orchestrateNewLostReport(input: {
   savedReport.image_analysis = analysis;
 
   if (analysis) {
-    await db.logAgentExecution({
+    await store.logAgentExecution({
       agent_name: 'Image Agent',
       task_name: `Analyse Lost Item: ${savedReport.item_name}`,
       status: 'completed',
@@ -89,7 +103,7 @@ export async function orchestrateNewLostReport(input: {
       ai_mode: analysis.ai_mode,
     });
   } else {
-    await db.logAgentExecution({
+    await store.logAgentExecution({
       agent_name: 'Image Agent',
       task_name: `Check Photo: ${savedReport.item_name}`,
       status: 'skipped',
@@ -102,13 +116,17 @@ export async function orchestrateNewLostReport(input: {
   }
 
   // Step 2: Matching Agent
-  const { matches, durationMs: matchMs } = await runMatchingAgentForLostReport(savedReport);
+  const { matches, durationMs: matchMs } = await runMatchingAgentForLostReport(
+    savedReport,
+    store,
+    aiClient
+  );
   if (matches.length > 0) {
-    await db.updateLostReportStatus(savedReport.id, 'matched');
+    await store.updateLostReportStatus(savedReport.id, 'matched');
     savedReport.status = 'matched';
   }
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Matching Agent',
     task_name: `Cross-Match Lost Report: ${savedReport.item_name}`,
     status: 'completed',
@@ -129,8 +147,8 @@ export async function orchestrateNewLostReport(input: {
       related_match_id: m.id,
       is_demo: false,
     }));
-    const { sentCount, durationMs: notifMs } = await runNotificationAgent(notifEntries);
-    await db.logAgentExecution({
+    const { sentCount, durationMs: notifMs } = await runNotificationAgent(notifEntries, store);
+    await store.logAgentExecution({
       agent_name: 'Notification Agent',
       task_name: 'Notify Lost Item Owner',
       status: 'completed',
@@ -143,7 +161,7 @@ export async function orchestrateNewLostReport(input: {
   }
 
   // Step 4: Orchestrator Log
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Orchestrator',
     task_name: `Lost Report Workflow: ${savedReport.item_name}`,
     status: 'completed',
@@ -157,19 +175,23 @@ export async function orchestrateNewLostReport(input: {
   return { report: savedReport, matches };
 }
 
-export async function orchestrateNewFoundReport(input: {
-  user: UserProfile;
-  item_name: string;
-  category: string;
-  description: string;
-  found_at: string;
-  location: string;
-  primary_color: string;
-  brand: string;
-  visible_characteristics: string;
-  storage_location: string;
-  file?: { buffer: Buffer; originalname: string; mimetype: string };
-}): Promise<{ report: FoundReport; matches: PotentialMatch[] }> {
+export async function orchestrateNewFoundReport(
+  input: {
+    user: UserProfile;
+    item_name: string;
+    category: string;
+    description: string;
+    found_at: string;
+    location: string;
+    primary_color: string;
+    brand: string;
+    visible_characteristics: string;
+    storage_location: string;
+    file?: { buffer: Buffer; originalname: string; mimetype: string };
+  },
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
+): Promise<{ report: FoundReport; matches: PotentialMatch[] }> {
   const pipelineStart = Date.now();
 
   let imageUrl: string | null = null;
@@ -177,7 +199,7 @@ export async function orchestrateNewFoundReport(input: {
 
   if (input.file) {
     imageHash = computeImageHash(input.file.buffer);
-    imageUrl = await db.uploadImage(input.file.buffer, input.file.originalname, input.file.mimetype);
+    imageUrl = await store.uploadImage(input.file.buffer, input.file.originalname, input.file.mimetype);
   }
 
   const { analysis, reusedCache, durationMs: imgMs } = await runImageIntelligenceAgent({
@@ -192,9 +214,11 @@ export async function orchestrateNewFoundReport(input: {
       brand: input.brand,
       description: input.description,
     },
+    store,
+    aiClient,
   });
 
-  const savedReport = await db.createFoundReport({
+  const savedReport = await store.createFoundReport({
     reporter_id: input.user.id,
     reporter_name: input.user.full_name,
     item_name: input.item_name,
@@ -213,7 +237,7 @@ export async function orchestrateNewFoundReport(input: {
   });
   savedReport.image_analysis = analysis;
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Image Agent',
     task_name: `Analyse Found Item: ${savedReport.item_name}`,
     status: analysis ? 'completed' : 'skipped',
@@ -228,13 +252,17 @@ export async function orchestrateNewFoundReport(input: {
     ai_mode: analysis?.ai_mode || 'deterministic',
   });
 
-  const { matches, durationMs: matchMs } = await runMatchingAgentForFoundReport(savedReport);
+  const { matches, durationMs: matchMs } = await runMatchingAgentForFoundReport(
+    savedReport,
+    store,
+    aiClient
+  );
   if (matches.length > 0) {
-    await db.updateFoundReportStatus(savedReport.id, 'matched');
+    await store.updateFoundReportStatus(savedReport.id, 'matched');
     savedReport.status = 'matched';
   }
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Matching Agent',
     task_name: `Cross-Match Found Report: ${savedReport.item_name}`,
     status: 'completed',
@@ -248,9 +276,9 @@ export async function orchestrateNewFoundReport(input: {
   if (matches.length > 0) {
     const notifs = [];
     for (const m of matches) {
-      const lost = await db.getLostReportById(m.lost_report_id);
+      const lost = await store.getLostReportById(m.lost_report_id);
       if (lost) {
-        await db.updateLostReportStatus(lost.id, 'matched');
+        await store.updateLostReportStatus(lost.id, 'matched');
         notifs.push({
           user_id: lost.reporter_id,
           type: 'potential_match' as const,
@@ -261,8 +289,8 @@ export async function orchestrateNewFoundReport(input: {
         });
       }
     }
-    const { sentCount, durationMs: notifMs } = await runNotificationAgent(notifs);
-    await db.logAgentExecution({
+    const { sentCount, durationMs: notifMs } = await runNotificationAgent(notifs, store);
+    await store.logAgentExecution({
       agent_name: 'Notification Agent',
       task_name: 'Notify Matched Owners',
       status: 'completed',
@@ -274,7 +302,7 @@ export async function orchestrateNewFoundReport(input: {
     });
   }
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Orchestrator',
     task_name: `Found Report Workflow: ${savedReport.item_name}`,
     status: 'completed',
@@ -290,34 +318,44 @@ export async function orchestrateNewFoundReport(input: {
 
 export async function orchestrateInitiateVerification(
   matchId: string,
-  actor: UserProfile
+  actor: UserProfile,
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
 ): Promise<VerificationSessionPublic> {
-  const existing = await db.getVerificationSessionByMatchId(matchId);
+  const match = await store.getMatchById(matchId);
+  if (!match) {
+    throw new HttpError(404, 'Match not found.');
+  }
+
+  const lostReport = await store.getLostReportById(match.lost_report_id);
+  if (!lostReport) {
+    throw new HttpError(404, 'Linked lost report not found.');
+  }
+
+  assertOwnerOrStaff(
+    lostReport.reporter_id,
+    actor,
+    'Only the lost report owner or campus staff can initiate ownership verification.'
+  );
+
+  const existing = await store.getVerificationSessionByMatchId(matchId);
   if (existing) {
     return existing;
-  }
-
-  const match = await db.getMatchById(matchId);
-  if (!match) {
-    throw new Error('Match not found.');
-  }
-
-  const lostReport = await db.getLostReportById(match.lost_report_id);
-  if (!lostReport) {
-    throw new Error('Linked lost report not found.');
   }
 
   const { session, aiMode, durationMs } = await generatePrivateVerificationQuestions(
     lostReport,
     match,
-    actor.id
+    actor.id,
+    store,
+    aiClient
   );
 
-  await db.updateMatchStatus(match.id, 'verifying');
-  await db.updateLostReportStatus(match.lost_report_id, 'verifying');
-  await db.updateFoundReportStatus(match.found_report_id, 'verifying');
+  await store.updateMatchStatus(match.id, 'verifying');
+  await store.updateLostReportStatus(match.lost_report_id, 'verifying');
+  await store.updateFoundReportStatus(match.found_report_id, 'verifying');
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Verification Agent',
     task_name: `Generate Questions: ${lostReport.item_name}`,
     status: 'completed',
@@ -328,18 +366,21 @@ export async function orchestrateInitiateVerification(
     ai_mode: aiMode,
   });
 
-  await runNotificationAgent([
-    {
-      user_id: actor.id,
-      type: 'verification_request',
-      title: 'Ownership Verification Ready',
-      message: `Answer ${session.questions.length} private question(s) to verify ownership of "${lostReport.item_name}".`,
-      related_match_id: match.id,
-      is_demo: match.is_demo,
-    },
-  ]);
+  await runNotificationAgent(
+    [
+      {
+        user_id: actor.id,
+        type: 'verification_request',
+        title: 'Ownership Verification Ready',
+        message: `Answer ${session.questions.length} private question(s) to verify ownership of "${lostReport.item_name}".`,
+        related_match_id: match.id,
+        is_demo: match.is_demo,
+      },
+    ],
+    store
+  );
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Orchestrator',
     task_name: 'Verification Session Initiated',
     status: 'completed',
@@ -356,28 +397,37 @@ export async function orchestrateInitiateVerification(
 export async function orchestrateSubmitVerificationAnswers(
   sessionId: string,
   answers: Array<{ question_id: string; answer_text: string }>,
-  claimant: UserProfile
+  claimant: UserProfile,
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
 ): Promise<VerificationSessionPublic> {
-  const session = await db.getVerificationSessionById(sessionId);
-  if (!session) throw new Error('Verification session not found.');
-  if (session.claimant_id !== claimant.id && claimant.role !== 'admin' && claimant.role !== 'staff') {
-    throw new Error('Unauthorized to submit answers for this session.');
+  const session = await store.getVerificationSessionById(sessionId);
+  if (!session) throw new HttpError(404, 'Verification session not found.');
+  assertOwnerOrStaff(
+    session.claimant_id,
+    claimant,
+    'Unauthorized to submit answers for this session.'
+  );
+
+  if (session.status !== 'awaiting_answers') {
+    throw new HttpError(409, 'Verification answers have already been submitted for this session.');
   }
 
-  const match = await db.getMatchById(session.match_id);
-  if (!match) throw new Error('Match not found.');
-  const lostReport = await db.getLostReportById(match.lost_report_id);
-  if (!lostReport) throw new Error('Lost report not found.');
+  const match = await store.getMatchById(session.match_id);
+  if (!match) throw new HttpError(404, 'Match not found.');
+  const lostReport = await store.getLostReportById(match.lost_report_id);
+  if (!lostReport) throw new HttpError(404, 'Lost report not found.');
 
-  const questionsInternal = await db.getVerificationQuestionsInternal(sessionId);
+  const questionsInternal = await store.getVerificationQuestionsInternal(sessionId);
   const evaluation = await evaluateVerificationSubmission(
     session,
     questionsInternal,
     answers,
-    lostReport
+    lostReport,
+    aiClient
   );
 
-  await db.saveVerificationAnswersAndEvaluation({
+  await store.saveVerificationAnswersAndEvaluation({
     session_id: sessionId,
     answers: evaluation.evaluatedAnswers,
     status: evaluation.nextStatus,
@@ -387,10 +437,10 @@ export async function orchestrateSubmitVerificationAnswers(
   });
 
   if (evaluation.nextStatus === 'flagged_dispute') {
-    await db.updateMatchStatus(match.id, 'disputed');
+    await store.updateMatchStatus(match.id, 'disputed');
   }
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Verification Agent',
     task_name: `Evaluate Claimant Answers (${lostReport.item_name})`,
     status: 'completed',
@@ -401,7 +451,7 @@ export async function orchestrateSubmitVerificationAnswers(
     ai_mode: evaluation.aiMode,
   });
 
-  const profiles = await db.listProfiles();
+  const profiles = await store.listProfiles();
   const staffAndAdmins = profiles.filter((p) => p.role === 'admin' || p.role === 'staff');
 
   const notifs = [
@@ -426,55 +476,58 @@ export async function orchestrateSubmitVerificationAnswers(
     })),
   ];
 
-  const { sentCount, durationMs: notifMs } = await runNotificationAgent(notifs);
-  await db.logAgentExecution({
+  const { sentCount, durationMs: notifMs } = await runNotificationAgent(notifs, store);
+  await store.logAgentExecution({
     agent_name: 'Notification Agent',
     task_name: 'Dispatch Verification Evaluation Alerts',
     status: 'completed',
-    result_summary: `Notified claimant and ${sentCount - 1} staff/admin reviewer(s).`,
+    result_summary: `Notified claimant and ${Math.max(0, sentCount - 1)} staff/admin reviewer(s).`,
     duration_ms: notifMs,
     related_report_id: lostReport.id,
     related_match_id: match.id,
     ai_mode: 'deterministic',
   });
 
-  const updated = await db.getVerificationSessionById(sessionId);
-  if (!updated) throw new Error('Failed to reload session');
+  const updated = await store.getVerificationSessionById(sessionId);
+  if (!updated) throw new HttpError(500, 'Failed to reload session');
   return updated;
 }
 
-export async function orchestrateAdminDecision(input: {
-  sessionId: string;
-  decision: 'approve_recovery' | 'flag_dispute' | 'reject';
-  reviewer: UserProfile;
-  notes: string;
-}): Promise<{ status: string }> {
+export async function orchestrateAdminDecision(
+  input: {
+    sessionId: string;
+    decision: 'approve_recovery' | 'flag_dispute' | 'reject';
+    reviewer: UserProfile;
+    notes: string;
+  },
+  store: DatabaseStore = db
+): Promise<{ status: string }> {
   const start = Date.now();
-  const session = await db.getVerificationSessionById(input.sessionId);
-  if (!session) throw new Error('Verification session not found.');
+  const session = await store.getVerificationSessionById(input.sessionId);
+  if (!session) throw new HttpError(404, 'Verification session not found.');
 
-  const match = await db.getMatchById(session.match_id);
-  if (!match) throw new Error('Match not found.');
+  const match = await store.getMatchById(session.match_id);
+  if (!match) throw new HttpError(404, 'Match not found.');
 
   const [lostReport, foundReport] = await Promise.all([
-    db.getLostReportById(match.lost_report_id),
-    db.getFoundReportById(match.found_report_id),
+    store.getLostReportById(match.lost_report_id),
+    store.getFoundReportById(match.found_report_id),
   ]);
-  if (!lostReport || !foundReport) throw new Error('Linked reports not found.');
+  if (!lostReport || !foundReport) throw new HttpError(404, 'Linked reports not found.');
 
   if (input.decision === 'approve_recovery') {
-    await db.reviewVerificationSession({
+    await store.reviewVerificationSession({
       session_id: session.id,
       status: 'approved',
       reviewed_by: input.reviewer.id,
       reviewer_notes: input.notes || 'Ownership confirmed by authorized personnel.',
     });
 
-    await db.updateMatchStatus(match.id, 'recovered');
-    await db.updateLostReportStatus(lostReport.id, 'recovered');
-    await db.updateFoundReportStatus(foundReport.id, 'recovered');
+    await store.updateMatchStatus(match.id, 'recovered');
+    await store.updateLostReportStatus(lostReport.id, 'recovered');
+    await store.updateFoundReportStatus(foundReport.id, 'recovered');
 
-    await db.createRecoveryRecord({
+    await store.createRecoveryRecord({
       match_id: match.id,
       lost_report_id: lostReport.id,
       found_report_id: foundReport.id,
@@ -485,26 +538,29 @@ export async function orchestrateAdminDecision(input: {
       is_demo: match.is_demo,
     });
 
-    await runNotificationAgent([
-      {
-        user_id: lostReport.reporter_id,
-        type: 'recovery_confirmed',
-        title: `Recovery Confirmed: ${lostReport.item_name}`,
-        message: `${input.reviewer.full_name} approved your ownership claim. Ready for pickup at ${foundReport.storage_location}.`,
-        related_match_id: match.id,
-        is_demo: match.is_demo,
-      },
-      {
-        user_id: foundReport.reporter_id,
-        type: 'status_changed',
-        title: `Item Returned to Owner: ${foundReport.item_name}`,
-        message: `Thank you! The item you found at ${foundReport.location} has been verified and recovered.`,
-        related_match_id: match.id,
-        is_demo: match.is_demo,
-      },
-    ]);
+    await runNotificationAgent(
+      [
+        {
+          user_id: lostReport.reporter_id,
+          type: 'recovery_confirmed',
+          title: `Recovery Confirmed: ${lostReport.item_name}`,
+          message: `${input.reviewer.full_name} approved your ownership claim. Ready for pickup at ${foundReport.storage_location}.`,
+          related_match_id: match.id,
+          is_demo: match.is_demo,
+        },
+        {
+          user_id: foundReport.reporter_id,
+          type: 'status_changed',
+          title: `Item Returned to Owner: ${foundReport.item_name}`,
+          message: `Thank you! The item you found at ${foundReport.location} has been verified and recovered.`,
+          related_match_id: match.id,
+          is_demo: match.is_demo,
+        },
+      ],
+      store
+    );
 
-    await db.logAgentExecution({
+    await store.logAgentExecution({
       agent_name: 'Orchestrator',
       task_name: `Recovery Authorized: ${lostReport.item_name}`,
       status: 'completed',
@@ -521,29 +577,32 @@ export async function orchestrateAdminDecision(input: {
   const nextSessionStatus = input.decision === 'flag_dispute' ? 'flagged_dispute' : 'rejected';
   const nextMatchStatus = input.decision === 'flag_dispute' ? 'disputed' : 'rejected';
 
-  await db.reviewVerificationSession({
+  await store.reviewVerificationSession({
     session_id: session.id,
     status: nextSessionStatus,
     reviewed_by: input.reviewer.id,
     reviewer_notes: input.notes,
   });
-  await db.updateMatchStatus(match.id, nextMatchStatus);
+  await store.updateMatchStatus(match.id, nextMatchStatus);
 
-  await runNotificationAgent([
-    {
-      user_id: session.claimant_id,
-      type: 'status_changed',
-      title:
-        input.decision === 'flag_dispute'
-          ? 'Verification Placed in Dispute Review'
-          : 'Verification Claim Declined',
-      message: input.notes || 'Please contact Campus Lost & Found Desk with physical ID.',
-      related_match_id: match.id,
-      is_demo: match.is_demo,
-    },
-  ]);
+  await runNotificationAgent(
+    [
+      {
+        user_id: session.claimant_id,
+        type: 'status_changed',
+        title:
+          input.decision === 'flag_dispute'
+            ? 'Verification Placed in Dispute Review'
+            : 'Verification Claim Declined',
+        message: input.notes || 'Please contact Campus Lost & Found Desk with physical ID.',
+        related_match_id: match.id,
+        is_demo: match.is_demo,
+      },
+    ],
+    store
+  );
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Orchestrator',
     task_name: `Admin Decision (${nextSessionStatus})`,
     status: 'completed',
@@ -557,33 +616,35 @@ export async function orchestrateAdminDecision(input: {
   return { status: nextSessionStatus };
 }
 
-export async function orchestrateClaimFoundItem(input: {
-  lostReportId: string;
-  foundReportId: string;
-  actor: UserProfile;
-}): Promise<{ match: PotentialMatch; session: VerificationSessionPublic }> {
+export async function orchestrateClaimFoundItem(
+  input: {
+    lostReportId: string;
+    foundReportId: string;
+    actor: UserProfile;
+  },
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
+): Promise<{ match: PotentialMatch; session: VerificationSessionPublic }> {
   const [lostReport, foundReport, matches] = await Promise.all([
-    db.getLostReportById(input.lostReportId),
-    db.getFoundReportById(input.foundReportId),
-    db.listMatches(),
+    store.getLostReportById(input.lostReportId),
+    store.getFoundReportById(input.foundReportId),
+    store.listMatches(),
   ]);
 
-  if (!lostReport) throw new Error('Lost report not found.');
-  if (!foundReport) throw new Error('Found report not found.');
+  if (!lostReport) throw new HttpError(404, 'Lost report not found.');
+  if (!foundReport) throw new HttpError(404, 'Found report not found.');
 
-  if (
-    lostReport.reporter_id !== input.actor.id &&
-    input.actor.role !== 'admin' &&
-    input.actor.role !== 'staff'
-  ) {
-    throw new Error('You can only link found items to your own lost reports.');
-  }
+  assertOwnerOrStaff(
+    lostReport.reporter_id,
+    input.actor,
+    'You can only link found items to your own lost reports.'
+  );
 
   if (lostReport.status === 'recovered' || lostReport.status === 'closed') {
-    throw new Error('This lost report is already closed or recovered.');
+    throw new HttpError(409, 'This lost report is already closed or recovered.');
   }
   if (foundReport.status === 'recovered' || foundReport.status === 'closed') {
-    throw new Error('This found item has already been recovered.');
+    throw new HttpError(409, 'This found item has already been recovered.');
   }
 
   let match = matches.find(
@@ -591,8 +652,8 @@ export async function orchestrateClaimFoundItem(input: {
   );
 
   if (!match) {
-    match = await createManualClaimMatch(lostReport, foundReport);
-    await db.logAgentExecution({
+    match = await createManualClaimMatch(lostReport, foundReport, store, aiClient);
+    await store.logAgentExecution({
       agent_name: 'Matching Agent',
       task_name: `Owner Claim Match: ${lostReport.item_name}`,
       status: 'completed',
@@ -604,48 +665,52 @@ export async function orchestrateClaimFoundItem(input: {
     });
   }
 
-  const session = await orchestrateInitiateVerification(match.id, input.actor);
-  const refreshedMatch = (await db.getMatchById(match.id)) || match;
+  const session = await orchestrateInitiateVerification(match.id, input.actor, store, aiClient);
+  const refreshedMatch = (await store.getMatchById(match.id)) || match;
   return { match: refreshedMatch, session };
 }
 
-export async function orchestrateMarkLostRecovered(input: {
-  lostReportId: string;
-  actor: UserProfile;
-  notes?: string;
-}): Promise<{ status: string; report: LostReport }> {
+export async function orchestrateMarkLostRecovered(
+  input: {
+    lostReportId: string;
+    actor: UserProfile;
+    notes?: string;
+  },
+  store: DatabaseStore = db
+): Promise<{ status: string; report: LostReport }> {
   const start = Date.now();
-  const lostReport = await db.getLostReportById(input.lostReportId);
+  const lostReport = await store.getLostReportById(input.lostReportId);
   if (!lostReport) {
-    throw new Error('Lost report not found.');
+    throw new HttpError(404, 'Lost report not found.');
   }
 
-  if (
-    lostReport.reporter_id !== input.actor.id &&
-    input.actor.role !== 'admin' &&
-    input.actor.role !== 'staff'
-  ) {
-    throw new Error('Only the report owner or campus staff can mark this item recovered.');
-  }
+  assertOwnerOrStaff(
+    lostReport.reporter_id,
+    input.actor,
+    'Only the report owner or campus staff can mark this item recovered.'
+  );
 
   if (lostReport.status === 'recovered') {
     return { status: 'recovered', report: lostReport };
   }
 
-  await db.updateLostReportStatus(lostReport.id, 'recovered');
+  await store.updateLostReportStatus(lostReport.id, 'recovered');
 
-  const [matches, sessions] = await Promise.all([db.listMatches(), db.listVerificationSessions()]);
+  const [matches, sessions] = await Promise.all([
+    store.listMatches(),
+    store.listVerificationSessions(),
+  ]);
   const activeMatch = matches.find(
     (m) => m.lost_report_id === lostReport.id && m.status !== 'rejected' && m.status !== 'recovered'
   );
 
   if (activeMatch) {
-    await db.updateMatchStatus(activeMatch.id, 'recovered');
-    await db.updateFoundReportStatus(activeMatch.found_report_id, 'recovered');
+    await store.updateMatchStatus(activeMatch.id, 'recovered');
+    await store.updateFoundReportStatus(activeMatch.found_report_id, 'recovered');
 
     const session = sessions.find((s) => s.match_id === activeMatch.id);
     if (session && session.status !== 'approved') {
-      await db.reviewVerificationSession({
+      await store.reviewVerificationSession({
         session_id: session.id,
         status: 'approved',
         reviewed_by: input.actor.id,
@@ -653,9 +718,9 @@ export async function orchestrateMarkLostRecovered(input: {
       });
     }
 
-    const foundReport = await db.getFoundReportById(activeMatch.found_report_id);
+    const foundReport = await store.getFoundReportById(activeMatch.found_report_id);
     if (foundReport) {
-      await db.createRecoveryRecord({
+      await store.createRecoveryRecord({
         match_id: activeMatch.id,
         lost_report_id: lostReport.id,
         found_report_id: foundReport.id,
@@ -668,20 +733,23 @@ export async function orchestrateMarkLostRecovered(input: {
     }
   }
 
-  await runNotificationAgent([
-    {
-      user_id: lostReport.reporter_id,
-      type: 'recovery_confirmed',
-      title: `Item Marked Recovered: ${lostReport.item_name}`,
-      message: input.notes?.trim()
-        ? `Recovery logged: ${input.notes.trim()}`
-        : `Your lost item "${lostReport.item_name}" has been marked as recovered.`,
-      related_match_id: activeMatch?.id || null,
-      is_demo: lostReport.is_demo,
-    },
-  ]);
+  await runNotificationAgent(
+    [
+      {
+        user_id: lostReport.reporter_id,
+        type: 'recovery_confirmed',
+        title: `Item Marked Recovered: ${lostReport.item_name}`,
+        message: input.notes?.trim()
+          ? `Recovery logged: ${input.notes.trim()}`
+          : `Your lost item "${lostReport.item_name}" has been marked as recovered.`,
+        related_match_id: activeMatch?.id || null,
+        is_demo: lostReport.is_demo,
+      },
+    ],
+    store
+  );
 
-  await db.logAgentExecution({
+  await store.logAgentExecution({
     agent_name: 'Orchestrator',
     task_name: `Recovery Completed: ${lostReport.item_name}`,
     status: 'completed',
@@ -692,7 +760,7 @@ export async function orchestrateMarkLostRecovered(input: {
     ai_mode: 'deterministic',
   });
 
-  const updated = (await db.getLostReportById(lostReport.id)) || {
+  const updated = (await store.getLostReportById(lostReport.id)) || {
     ...lostReport,
     status: 'recovered' as const,
   };

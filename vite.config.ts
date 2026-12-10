@@ -37,8 +37,8 @@ export default defineConfig(() => {
       // Allow AI Studio / Cloud Run preview hostnames to proxy to port 3000
       allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
+      // Use an empty object when enabled so middlewareMode merges server: httpServer cleanly.
+      hmr: process.env.DISABLE_HMR === 'true' ? false : {},
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },

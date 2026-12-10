@@ -14,6 +14,7 @@ export const config = {
   supabaseServiceRoleKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
   matchThreshold: Math.min(0.95, Math.max(0.25, Number(process.env.MATCH_THRESHOLD || 0.55))),
   sessionSecret: (process.env.SESSION_SECRET || ephemSessionSecret).trim(),
+  dataDir: (process.env.LFD_DATA_DIR || '').trim(),
   isProd: process.env.NODE_ENV === 'production',
 };
 

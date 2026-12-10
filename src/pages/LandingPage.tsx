@@ -205,10 +205,10 @@ export function LandingPage() {
                 ].map((row) => (
                   <div key={row.agent} className="flex items-center justify-between gap-3">
                     <span className="inline-flex items-center gap-1.5 text-slate-200 font-medium shrink-0">
-                      <Cpu className="w-3.5 h-3.5 text-indigo-400" />
+                      <Cpu className="w-3.5 h-3.5 text-indigo-400" aria-hidden="true" />
                       {row.agent}
                     </span>
-                    <span className="text-slate-500 truncate text-right">{row.role}</span>
+                    <span className="text-slate-400 truncate text-right">{row.role}</span>
                   </div>
                 ))}
               </div>
@@ -218,7 +218,7 @@ export function LandingPage() {
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-400 hover:text-indigo-300"
               >
                 <span>Open operations dashboard</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </Link>
             </div>
           )}
@@ -295,7 +295,7 @@ export function LandingPage() {
               className="bg-[#111319] border border-white/[0.08] rounded-xl p-6 flex items-start gap-4"
             >
               <div className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 shrink-0">
-                <Icon className="w-5 h-5" />
+                <Icon className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="space-y-1.5">
                 <h3 className="text-base font-semibold text-white">{title}</h3>

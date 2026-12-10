@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { config, hasSupabaseConfig } from './config.ts';
-import { db } from './db.ts';
+import { db, type DatabaseStore } from './db.ts';
 import type { UserProfile, UserRole } from '../src/shared/types.ts';
 
 export interface AuthenticatedRequest extends Request {
@@ -97,7 +97,10 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return result;
 }
 
-export async function resolveAuthUser(req: Request): Promise<UserProfile | null> {
+export async function resolveAuthUser(
+  req: Request,
+  store: DatabaseStore = db
+): Promise<UserProfile | null> {
   const authHeader = req.headers.authorization;
   let bearerToken: string | null = null;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -106,12 +109,12 @@ export async function resolveAuthUser(req: Request): Promise<UserProfile | null>
 
   if (bearerToken) {
     if (hasSupabaseConfig()) {
-      const supaUser = await db.verifySupabaseJwt(bearerToken);
+      const supaUser = await store.verifySupabaseJwt(bearerToken);
       if (supaUser) return supaUser;
     }
     const decoded = verifySessionToken(bearerToken);
     if (decoded) {
-      return await db.getProfileById(decoded.sub);
+      return await store.getProfileById(decoded.sub);
     }
   }
 
@@ -120,48 +123,53 @@ export async function resolveAuthUser(req: Request): Promise<UserProfile | null>
   if (cookieToken) {
     const decoded = verifySessionToken(cookieToken);
     if (decoded) {
-      return await db.getProfileById(decoded.sub);
+      return await store.getProfileById(decoded.sub);
     }
   }
 
   return null;
 }
 
-export async function attachUserMiddleware(
-  req: AuthenticatedRequest,
-  _res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    const user = await resolveAuthUser(req);
-    if (user) {
-      req.user = user;
+export function createAttachUserMiddleware(store: DatabaseStore = db) {
+  return async function attachUserMiddleware(
+    req: AuthenticatedRequest,
+    _res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const user = await resolveAuthUser(req, store);
+      if (user) {
+        req.user = user;
+      }
+    } catch {
+      // Ignore auth resolution errors on public middleware
     }
-  } catch {
-    // Ignore auth resolution errors on public middleware
-  }
-  next();
+    next();
+  };
 }
+
+export const attachUserMiddleware = createAttachUserMiddleware(db);
 
 export function verifyCsrfForCookieMutations(req: Request): boolean {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     return true;
   }
-  if (req.headers['x-requested-with'] === 'XMLHttpRequest') {
-    return true;
-  }
   const origin = req.headers.origin;
   const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString();
-  if (origin && host) {
+  if (origin) {
+    if (!host) return false;
     try {
       const originHost = new URL(origin).host;
-      if (originHost === host) return true;
+      if (originHost !== host) return false;
     } catch {
       return false;
     }
   }
-  return !origin;
+  if (req.headers['x-requested-with'] === 'XMLHttpRequest') {
+    return true;
+  }
+  return Boolean(origin);
 }
 
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -187,6 +195,10 @@ export function requireStaffOrAdmin(
   }
   if (req.user.role !== 'admin' && req.user.role !== 'staff') {
     res.status(403).json({ error: 'Staff or Administrator permissions required.' });
+    return;
+  }
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !verifyCsrfForCookieMutations(req)) {
+    res.status(403).json({ error: 'Invalid request origin.' });
     return;
   }
   next();

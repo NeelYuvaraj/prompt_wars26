@@ -16,6 +16,21 @@
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
   }
+
+  /* Consistent high-contrast keyboard focus indicator (WCAG 2.4.7 / 2.4.13) */
+  :focus-visible {
+    outline: 2px solid #818CF8;
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .tabular-nums {

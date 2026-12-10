@@ -69,14 +69,14 @@ export function AgentActivityPanel({
             <div key={name} className="p-4 flex flex-col justify-between gap-3 bg-[#111319] min-w-0">
               <div>
                 <div className="flex items-center gap-2 text-sm font-medium text-white">
-                  <Icon className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <Icon className="w-4 h-4 text-indigo-400 shrink-0" aria-hidden="true" />
                   <span className="truncate">{name}</span>
                 </div>
                 <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-mono text-slate-300">
                   {statusLabel === 'completed' ? (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" aria-hidden="true" />
                   ) : statusLabel === 'failed' ? (
-                    <XCircle className="w-3 h-3 text-rose-400 shrink-0" />
+                    <XCircle className="w-3 h-3 text-rose-400 shrink-0" aria-hidden="true" />
                   ) : null}
                   <span className="capitalize">{statusLabel}</span>
                 </div>
@@ -89,7 +89,7 @@ export function AgentActivityPanel({
                     {latest.task_name}
                   </div>
                   <div className="text-xs text-slate-400 line-clamp-2">{latest.result_summary}</div>
-                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 tabular-nums pt-1">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 tabular-nums pt-1">
                     <span>{formatTime(latest.created_at)}</span>
                     <span>
                       {latest.duration_ms}ms · {latest.ai_mode}
@@ -97,7 +97,7 @@ export function AgentActivityPanel({
                   </div>
                 </div>
               ) : (
-                <div className="pt-2 border-t border-white/[0.06] text-xs text-slate-500">
+                <div className="pt-2 border-t border-white/[0.06] text-xs text-slate-400">
                   Awaiting next workflow event
                 </div>
               )}
@@ -117,14 +117,14 @@ export function AgentActivityPanel({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-medium text-indigo-300">{log.agent_name}</span>
-                  <span aria-hidden="true" className="text-slate-600">
+                  <span aria-hidden="true" className="text-slate-500">
                     →
                   </span>
                   <span className="text-slate-200">{log.task_name}</span>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5 truncate">{log.result_summary}</p>
               </div>
-              <div className="flex items-center gap-3 text-xs font-mono text-slate-500 tabular-nums shrink-0">
+              <div className="flex items-center gap-3 text-xs font-mono text-slate-400 tabular-nums shrink-0">
                 <span>{log.status}</span>
                 <span aria-hidden="true">·</span>
                 <span>{log.duration_ms}ms</span>

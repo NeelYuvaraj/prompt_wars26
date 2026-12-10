@@ -1,6 +1,6 @@
-import { ThinkingLevel } from '@google/genai';
+import { ThinkingLevel, type GoogleGenAI } from '@google/genai';
 import { config } from '../config.ts';
-import { db } from '../db.ts';
+import { db, type DatabaseStore } from '../db.ts';
 import { getGeminiClient, withGeminiRetry } from '../geminiClient.ts';
 import { calculateWeightedMatchScore } from '../../src/shared/matchingMath.ts';
 import type { FoundReport, LostReport, PotentialMatch } from '../../src/shared/types.ts';
@@ -10,9 +10,10 @@ async function buildMatchExplanation(
   found: FoundReport,
   scorePct: number,
   matchingAttributes: string[],
-  conflictingAttributes: string[]
+  conflictingAttributes: string[],
+  aiClient?: GoogleGenAI | null
 ): Promise<{ explanation: string; aiMode: 'gemini' | 'deterministic' }> {
-  const ai = getGeminiClient();
+  const ai = aiClient !== undefined ? aiClient : getGeminiClient();
   if (!ai) {
     const matchText =
       matchingAttributes.length > 0
@@ -57,126 +58,33 @@ Calculated score: ${scorePct}%. Matching: ${matchingAttributes.join('; ')}. Diff
   };
 }
 
-export async function runMatchingAgentForLostReport(
-  lost: LostReport
-): Promise<{ matches: PotentialMatch[]; durationMs: number }> {
-  const start = Date.now();
-  const foundList = await db.listFoundReports();
-  const candidates = foundList.filter((f) => f.status !== 'recovered' && f.status !== 'closed');
-  const createdMatches: PotentialMatch[] = [];
-
-  for (const found of candidates) {
-    const breakdown = calculateWeightedMatchScore(
-      lost,
-      found,
-      lost.image_analysis,
-      found.image_analysis
-    );
-
-    if (breakdown.match_score >= config.matchThreshold) {
-      const pct = Math.round(breakdown.match_score * 100);
-      const { explanation, aiMode } = await buildMatchExplanation(
-        lost,
-        found,
-        pct,
-        breakdown.matching_attributes,
-        breakdown.conflicting_attributes
-      );
-
-      const saved = await db.upsertMatch({
-        lost_report_id: lost.id,
-        found_report_id: found.id,
-        match_score: breakdown.match_score,
-        image_score: breakdown.image_score,
-        description_score: breakdown.description_score,
-        category_features_score: breakdown.category_features_score,
-        location_score: breakdown.location_score,
-        time_score: breakdown.time_score,
-        matching_attributes: breakdown.matching_attributes,
-        conflicting_attributes: breakdown.conflicting_attributes,
-        explanation,
-        recommended_action: breakdown.recommended_action,
-        status: 'pending',
-        ai_mode: aiMode,
-        is_demo: lost.is_demo && found.is_demo,
-      });
-      createdMatches.push(saved);
-    }
-  }
-
-  return { matches: createdMatches, durationMs: Date.now() - start };
-}
-
-export async function runMatchingAgentForFoundReport(
-  found: FoundReport
-): Promise<{ matches: PotentialMatch[]; durationMs: number }> {
-  const start = Date.now();
-  const lostList = await db.listLostReports();
-  const candidates = lostList.filter((l) => l.status !== 'recovered' && l.status !== 'closed');
-  const createdMatches: PotentialMatch[] = [];
-
-  for (const lost of candidates) {
-    const breakdown = calculateWeightedMatchScore(
-      lost,
-      found,
-      lost.image_analysis,
-      found.image_analysis
-    );
-
-    if (breakdown.match_score >= config.matchThreshold) {
-      const pct = Math.round(breakdown.match_score * 100);
-      const { explanation, aiMode } = await buildMatchExplanation(
-        lost,
-        found,
-        pct,
-        breakdown.matching_attributes,
-        breakdown.conflicting_attributes
-      );
-
-      const saved = await db.upsertMatch({
-        lost_report_id: lost.id,
-        found_report_id: found.id,
-        match_score: breakdown.match_score,
-        image_score: breakdown.image_score,
-        description_score: breakdown.description_score,
-        category_features_score: breakdown.category_features_score,
-        location_score: breakdown.location_score,
-        time_score: breakdown.time_score,
-        matching_attributes: breakdown.matching_attributes,
-        conflicting_attributes: breakdown.conflicting_attributes,
-        explanation,
-        recommended_action: breakdown.recommended_action,
-        status: 'pending',
-        ai_mode: aiMode,
-        is_demo: lost.is_demo && found.is_demo,
-      });
-      createdMatches.push(saved);
-    }
-  }
-
-  return { matches: createdMatches, durationMs: Date.now() - start };
-}
-
-export async function createManualClaimMatch(
+async function scoreAndUpsertCandidateMatch(
   lost: LostReport,
-  found: FoundReport
-): Promise<PotentialMatch> {
+  found: FoundReport,
+  options: { onlyAboveThreshold: boolean; store: DatabaseStore; aiClient?: GoogleGenAI | null }
+): Promise<PotentialMatch | null> {
   const breakdown = calculateWeightedMatchScore(
     lost,
     found,
     lost.image_analysis,
     found.image_analysis
   );
+
+  if (options.onlyAboveThreshold && breakdown.match_score < config.matchThreshold) {
+    return null;
+  }
+
   const pct = Math.round(breakdown.match_score * 100);
   const { explanation, aiMode } = await buildMatchExplanation(
     lost,
     found,
     pct,
     breakdown.matching_attributes,
-    breakdown.conflicting_attributes
+    breakdown.conflicting_attributes,
+    options.aiClient
   );
 
-  return db.upsertMatch({
+  return options.store.upsertMatch({
     lost_report_id: lost.id,
     found_report_id: found.id,
     match_score: breakdown.match_score,
@@ -193,4 +101,66 @@ export async function createManualClaimMatch(
     ai_mode: aiMode,
     is_demo: lost.is_demo && found.is_demo,
   });
+}
+
+export async function runMatchingAgentForLostReport(
+  lost: LostReport,
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
+): Promise<{ matches: PotentialMatch[]; durationMs: number }> {
+  const start = Date.now();
+  const foundList = await store.listFoundReports();
+  const candidates = foundList.filter((f) => f.status !== 'recovered' && f.status !== 'closed');
+  const createdMatches: PotentialMatch[] = [];
+
+  for (const found of candidates) {
+    const match = await scoreAndUpsertCandidateMatch(lost, found, {
+      onlyAboveThreshold: true,
+      store,
+      aiClient,
+    });
+    if (match) {
+      createdMatches.push(match);
+    }
+  }
+
+  return { matches: createdMatches, durationMs: Date.now() - start };
+}
+
+export async function runMatchingAgentForFoundReport(
+  found: FoundReport,
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
+): Promise<{ matches: PotentialMatch[]; durationMs: number }> {
+  const start = Date.now();
+  const lostList = await store.listLostReports();
+  const candidates = lostList.filter((l) => l.status !== 'recovered' && l.status !== 'closed');
+  const createdMatches: PotentialMatch[] = [];
+
+  for (const lost of candidates) {
+    const match = await scoreAndUpsertCandidateMatch(lost, found, {
+      onlyAboveThreshold: true,
+      store,
+      aiClient,
+    });
+    if (match) {
+      createdMatches.push(match);
+    }
+  }
+
+  return { matches: createdMatches, durationMs: Date.now() - start };
+}
+
+export async function createManualClaimMatch(
+  lost: LostReport,
+  found: FoundReport,
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
+): Promise<PotentialMatch> {
+  const match = await scoreAndUpsertCandidateMatch(lost, found, {
+    onlyAboveThreshold: false,
+    store,
+    aiClient,
+  });
+  return match!;
 }

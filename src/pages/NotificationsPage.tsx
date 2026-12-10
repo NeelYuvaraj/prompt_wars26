@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { CheckCheck } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { StatusBanner } from '../components/StatusBanner';
 import type { NotificationRecord } from '../shared/types';
 
 export function NotificationsPage() {
@@ -10,6 +11,7 @@ export function NotificationsPage() {
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!user) {
@@ -20,6 +22,9 @@ export function NotificationsPage() {
     try {
       const res = await api.getNotifications();
       setNotifications(res.notifications);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load notifications.');
     } finally {
       setLoading(false);
     }
@@ -30,15 +35,24 @@ export function NotificationsPage() {
   }, [load]);
 
   const handleMarkRead = async (id: string) => {
-    await api.markNotificationRead(id);
-    await Promise.all([load(), refreshUnreadCount()]);
+    try {
+      await api.markNotificationRead(id);
+      await Promise.all([load(), refreshUnreadCount()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not mark notification as read.');
+    }
   };
 
   const handleMarkAllRead = async () => {
-    await api.markAllNotificationsRead();
-    await Promise.all([load(), refreshUnreadCount()]);
+    try {
+      await api.markAllNotificationsRead();
+      await Promise.all([load(), refreshUnreadCount()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not mark all notifications as read.');
+    }
   };
 
+  const unreadCount = notifications.filter((n) => !n.is_read).length;
   const visible =
     filter === 'unread' ? notifications.filter((n) => !n.is_read) : notifications;
 
@@ -73,9 +87,14 @@ export function NotificationsPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="inline-flex p-1 bg-[#111319] border border-white/[0.08] rounded-lg">
+          <div
+            role="group"
+            aria-label="Filter notifications"
+            className="inline-flex p-1 bg-[#111319] border border-white/[0.08] rounded-lg"
+          >
             <button
               type="button"
+              aria-pressed={filter === 'all'}
               onClick={() => setFilter('all')}
               className={`px-3 py-1 text-xs font-medium rounded-md ${
                 filter === 'all' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -85,6 +104,7 @@ export function NotificationsPage() {
             </button>
             <button
               type="button"
+              aria-pressed={filter === 'unread'}
               onClick={() => setFilter('unread')}
               className={`px-3 py-1 text-xs font-medium rounded-md ${
                 filter === 'unread'
@@ -98,13 +118,20 @@ export function NotificationsPage() {
 
           <button
             type="button"
+            disabled={unreadCount === 0}
             onClick={() => void handleMarkAllRead()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#111319] hover:bg-[#181B24] text-slate-200 border border-white/[0.1] rounded-lg whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#111319] hover:bg-[#181B24] disabled:opacity-50 text-slate-200 border border-white/[0.1] rounded-lg whitespace-nowrap shrink-0"
           >
-            <CheckCheck className="w-3.5 h-3.5" />
+            <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Mark all read</span>
           </button>
         </div>
+      </div>
+
+      <StatusBanner variant="error" message={error} />
+
+      <div className="sr-only" aria-live="polite">
+        Showing {visible.length} notifications, {unreadCount} unread
       </div>
 
       {loading ? (
@@ -119,7 +146,7 @@ export function NotificationsPage() {
             <div
               key={n.id}
               className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                n.is_read ? 'opacity-75' : 'bg-indigo-500/[0.03]'
+                n.is_read ? 'opacity-80' : 'bg-indigo-500/[0.03]'
               }`}
             >
               <div className="space-y-1">
@@ -130,7 +157,7 @@ export function NotificationsPage() {
                   {!n.is_read && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-indigo-400 font-medium">Unread</span>
+                      <span className="text-indigo-300 font-medium">Unread</span>
                     </>
                   )}
                 </div>
@@ -150,6 +177,7 @@ export function NotificationsPage() {
                 {!n.is_read && (
                   <button
                     type="button"
+                    aria-label={`Mark "${n.title}" as read`}
                     onClick={() => void handleMarkRead(n.id)}
                     className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white border border-white/[0.1] rounded-lg whitespace-nowrap"
                   >

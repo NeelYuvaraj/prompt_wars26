@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { config, hasSupabaseConfig } from './config.ts';
+import { HttpError } from './validation.ts';
 import type {
   AgentExecutionLog,
   FoundReport,
@@ -53,9 +54,37 @@ interface LocalDatabaseState {
   agent_execution_logs: AgentExecutionLog[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
-const DB_FILE = path.resolve(DATA_DIR, 'detective-db.json');
+const DEFAULT_DATA_DIR = config.dataDir
+  ? path.resolve(config.dataDir)
+  : path.resolve(process.cwd(), 'data');
+
+export const REQUIRED_SUPABASE_TABLES = [
+  'profiles',
+  'lost_reports',
+  'found_reports',
+  'item_image_analysis',
+  'potential_matches',
+  'verification_sessions',
+  'verification_questions',
+  'verification_answers',
+  'notifications',
+  'recovery_records',
+  'agent_execution_logs',
+] as const;
+
+export interface DatabaseStoreOptions {
+  dataDir?: string;
+  forceLocal?: boolean;
+  isProd?: boolean;
+  supabaseClient?: SupabaseClient | null;
+}
+
+export interface SupabaseSchemaStatus {
+  configured: boolean;
+  connected: boolean;
+  missing_tables: string[];
+  error: string | null;
+}
 
 export const DEMO_USER_IDS = {
   maya: '11111111-1111-4111-8111-111111111101',
@@ -137,24 +166,57 @@ function createDemoSeedState(): LocalDatabaseState {
   };
 }
 
-class DatabaseStore {
+export class DatabaseStore {
   private supabase: SupabaseClient | null = null;
   private localState: LocalDatabaseState | null = null;
   private supabaseSchemaReady: boolean | null = null;
+  private missingSupabaseTables: string[] = [];
+  private supabaseSchemaError: string | null = null;
   private lastSchemaCheckAt = 0;
   private loggedSchemaWarning = false;
+  private readonly forceLocal: boolean;
+  private readonly isProd: boolean;
+  private readonly dataDir: string;
+  private readonly uploadsDir: string;
+  private readonly dbFile: string;
 
-  constructor() {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  constructor(options: DatabaseStoreOptions = {}) {
+    this.forceLocal = Boolean(options.forceLocal);
+    this.isProd = options.isProd ?? config.isProd;
+    this.dataDir = options.dataDir ? path.resolve(options.dataDir) : DEFAULT_DATA_DIR;
+    this.uploadsDir = path.resolve(this.dataDir, 'uploads');
+    this.dbFile = path.resolve(this.dataDir, 'detective-db.json');
 
-    if (hasSupabaseConfig()) {
+    if (!fs.existsSync(this.dataDir)) fs.mkdirSync(this.dataDir, { recursive: true });
+    if (!fs.existsSync(this.uploadsDir)) fs.mkdirSync(this.uploadsDir, { recursive: true });
+
+    if (options.supabaseClient !== undefined) {
+      this.supabase = this.forceLocal ? null : options.supabaseClient;
+    } else if (!this.forceLocal && hasSupabaseConfig()) {
       this.supabase = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
-    } else {
-      this.loadLocalState();
     }
+
+    if (!this.supabase) {
+      if (this.isProductionStrictMode()) {
+        this.supabaseSchemaReady = false;
+        this.supabaseSchemaError =
+          'SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required in production. Local Demo Database fallback is disabled.';
+        console.error(`[DatabaseStore] CRITICAL (production): ${this.supabaseSchemaError}`);
+      } else {
+        this.loadLocalState();
+      }
+    }
+  }
+
+  isProductionStrictMode(): boolean {
+    return this.isProd && !this.forceLocal;
+  }
+
+  resetSchemaCache(): void {
+    this.supabaseSchemaReady = null;
+    this.lastSchemaCheckAt = 0;
   }
 
   async isSupabaseReady(): Promise<boolean> {
@@ -165,55 +227,139 @@ class DatabaseStore {
     }
 
     try {
-      const { error } = await this.supabase.from('profiles').select('id').limit(1);
-      if (!error) {
+      const checks = await Promise.all(
+        REQUIRED_SUPABASE_TABLES.map(async (table) => {
+          try {
+            const { error } = await this.supabase!.from(table).select('id').limit(1);
+            return { table, error };
+          } catch (err) {
+            return {
+              table,
+              error: {
+                message: err instanceof Error ? err.message : 'Connection failed',
+                code: 'CONN_ERR',
+              },
+            };
+          }
+        })
+      );
+
+      const missingTables: string[] = [];
+      const otherErrors: string[] = [];
+
+      for (const { table, error } of checks) {
+        if (!error) continue;
+        const msg = error.message || '';
+        const code = (error as { code?: string }).code || '';
+        if (
+          code === 'PGRST205' ||
+          code === '42P01' ||
+          msg.includes('Could not find the table') ||
+          msg.includes('does not exist') ||
+          msg.includes('schema cache')
+        ) {
+          missingTables.push(table);
+        } else {
+          otherErrors.push(`${table}: ${msg || code || 'unknown error'}`);
+        }
+      }
+
+      if (missingTables.length === 0 && otherErrors.length === 0) {
         this.supabaseSchemaReady = true;
+        this.missingSupabaseTables = [];
+        this.supabaseSchemaError = null;
+        this.lastSchemaCheckAt = Date.now();
         return true;
       }
-      const msg = error.message || '';
-      const code = (error as { code?: string }).code || '';
-      if (
-        code === 'PGRST205' ||
-        code === '42P01' ||
-        msg.includes('Could not find the table') ||
-        msg.includes('does not exist')
-      ) {
-        this.supabaseSchemaReady = false;
-        this.lastSchemaCheckAt = Date.now();
-        if (!this.loggedSchemaWarning) {
-          this.loggedSchemaWarning = true;
+
+      this.supabaseSchemaReady = false;
+      this.missingSupabaseTables = missingTables;
+      this.lastSchemaCheckAt = Date.now();
+
+      if (missingTables.length > 0) {
+        this.supabaseSchemaError = `Supabase schema tables missing (${missingTables.join(', ')}). Apply supabase/migrations/001_initial_schema.sql and 002_rls_and_storage.sql.`;
+      } else {
+        this.supabaseSchemaError = `Supabase database check failed: ${otherErrors[0]}`;
+      }
+
+      if (!this.loggedSchemaWarning) {
+        this.loggedSchemaWarning = true;
+        if (this.isProductionStrictMode()) {
+          console.error(
+            `[DatabaseStore] CRITICAL (production): ${this.supabaseSchemaError} Local Demo Database fallback is disabled in production.`
+          );
+        } else {
           console.warn(
-            '[DatabaseStore] Supabase schema tables not found yet (public.profiles missing). Using Local Demo Database until supabase/migrations/001_initial_schema.sql is applied.'
+            `[DatabaseStore] ${this.supabaseSchemaError} Falling back to Local Demo Database in development.`
           );
         }
-        this.loadLocalState();
-        return false;
       }
-      this.supabaseSchemaReady = false;
-      this.lastSchemaCheckAt = Date.now();
-      this.loadLocalState();
+
+      if (!this.isProductionStrictMode()) {
+        this.loadLocalState();
+      }
       return false;
-    } catch {
+    } catch (err) {
       this.supabaseSchemaReady = false;
       this.lastSchemaCheckAt = Date.now();
-      this.loadLocalState();
+      this.supabaseSchemaError =
+        err instanceof Error ? `Supabase health check error: ${err.message}` : 'Supabase health check failed.';
+      if (this.isProductionStrictMode()) {
+        console.error(`[DatabaseStore] CRITICAL (production): ${this.supabaseSchemaError}`);
+      } else {
+        this.loadLocalState();
+      }
       return false;
     }
   }
 
   isSupabaseSchemaMissing(): boolean {
-    return Boolean(this.supabase) && this.supabaseSchemaReady === false;
+    return (
+      Boolean(this.supabase) &&
+      this.supabaseSchemaReady === false &&
+      this.missingSupabaseTables.length > 0
+    );
+  }
+
+  getMissingSupabaseTables(): string[] {
+    return [...this.missingSupabaseTables];
+  }
+
+  getSupabaseStatus(): SupabaseSchemaStatus {
+    return {
+      configured: Boolean(this.supabase),
+      connected: Boolean(this.supabase) && this.supabaseSchemaReady === true,
+      missing_tables: [...this.missingSupabaseTables],
+      error: this.supabaseSchemaError,
+    };
   }
 
   private async getSupabase(): Promise<SupabaseClient | null> {
-    return (await this.isSupabaseReady()) ? this.supabase : null;
+    if (await this.isSupabaseReady()) {
+      return this.supabase;
+    }
+    if (this.isProductionStrictMode()) {
+      throw new HttpError(
+        503,
+        this.supabaseSchemaError ||
+          'Supabase database is unavailable in production. Local Demo Database fallback is disabled.'
+      );
+    }
+    return null;
   }
 
   private loadLocalState(): LocalDatabaseState {
+    if (this.isProductionStrictMode()) {
+      throw new HttpError(
+        503,
+        this.supabaseSchemaError ||
+          'Local Demo Database cannot be used in production. Configure and migrate Supabase first.'
+      );
+    }
     if (this.localState) return this.localState;
-    if (fs.existsSync(DB_FILE)) {
+    if (fs.existsSync(this.dbFile)) {
       try {
-        const raw = fs.readFileSync(DB_FILE, 'utf8');
+        const raw = fs.readFileSync(this.dbFile, 'utf8');
         this.localState = JSON.parse(raw) as LocalDatabaseState;
         return this.localState;
       } catch {
@@ -227,11 +373,11 @@ class DatabaseStore {
 
   private saveLocalState(): void {
     if (!this.localState) return;
-    fs.writeFileSync(DB_FILE, JSON.stringify(this.localState, null, 2), 'utf8');
+    fs.writeFileSync(this.dbFile, JSON.stringify(this.localState, null, 2), 'utf8');
   }
 
   getUploadsDir(): string {
-    return UPLOADS_DIR;
+    return this.uploadsDir;
   }
 
   async verifySupabaseJwt(token: string): Promise<UserProfile | null> {
@@ -262,12 +408,15 @@ class DatabaseStore {
         const { data } = sb.storage.from('item-images').getPublicUrl(storagePath);
         return data.publicUrl;
       }
-      // Fall through cleanly to local upload directory if bucket policy rejects upload
+      if (this.isProductionStrictMode()) {
+        throw new HttpError(503, `Supabase Storage upload failed: ${error.message}`);
+      }
+      // In development only, fall through to local upload directory if bucket policy rejects upload
     }
 
     const safeName = `${Date.now()}-${filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    const fullPath = path.resolve(UPLOADS_DIR, safeName);
-    if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) {
+    const fullPath = path.resolve(this.uploadsDir, safeName);
+    if (!fullPath.startsWith(this.uploadsDir + path.sep)) {
       throw new Error('Invalid upload path');
     }
     fs.writeFileSync(fullPath, buffer);
@@ -360,7 +509,11 @@ class DatabaseStore {
             role: input.role,
           },
         });
-        if (!authErr && authData.user) {
+        if (authErr) {
+          const msg = authErr.message || 'Could not create Supabase Auth user.';
+          throw new HttpError(msg.toLowerCase().includes('already') ? 409 : 400, msg);
+        }
+        if (authData.user) {
           userId = authData.user.id;
         }
       }
@@ -377,7 +530,7 @@ class DatabaseStore {
       };
       const { data, error } = await sb
         .from('profiles')
-        .insert(profile)
+        .upsert(profile, { onConflict: 'id' })
         .select()
         .single();
       if (error) throw new Error(error.message);
@@ -510,40 +663,69 @@ class DatabaseStore {
     return full;
   }
 
-  async listLostReports(): Promise<LostReport[]> {
+  async listLostReports(limit?: number, offset = 0): Promise<LostReport[]> {
     const sb = await this.getSupabase();
     if (sb) {
-      const { data } = await sb
-        .from('lost_reports')
-        .select('*')
-        .order('created_at', { ascending: false });
+      let query = sb.from('lost_reports').select('*').order('created_at', { ascending: false });
+      if (typeof limit === 'number') {
+        query = query.range(offset, offset + limit - 1);
+      }
+      const [{ data }, profiles, analyses] = await Promise.all([
+        query,
+        this.listProfiles(),
+        this.listImageAnalyses(),
+      ]);
       const rows = (data || []) as LostReport[];
-      const profiles = await this.listProfiles();
-      const analyses = await this.listImageAnalyses();
+      const profileMap = new Map(profiles.map((p) => [p.id, p.full_name]));
+      const analysisMap = new Map(analyses.map((a) => [a.image_hash, a]));
       return rows.map((r) => ({
         ...r,
-        reporter_name: profiles.find((p) => p.id === r.reporter_id)?.full_name || 'Campus Member',
-        image_analysis: r.image_hash
-          ? analyses.find((a) => a.image_hash === r.image_hash) || null
-          : null,
+        reporter_name: profileMap.get(r.reporter_id) || 'Campus Member',
+        image_analysis: r.image_hash ? analysisMap.get(r.image_hash) || null : null,
       }));
     }
     const state = this.loadLocalState();
-    return state.lost_reports.map((r) => ({
+    const profileMap = new Map(state.profiles.map((p) => [p.id, p.full_name]));
+    const analysisMap = new Map(state.item_image_analysis.map((a) => [a.image_hash, a]));
+    const slice =
+      typeof limit === 'number'
+        ? state.lost_reports.slice(offset, offset + limit)
+        : state.lost_reports;
+    return slice.map((r) => ({
       ...r,
-      reporter_name:
-        r.reporter_name ||
-        state.profiles.find((p) => p.id === r.reporter_id)?.full_name ||
-        'Campus Member',
-      image_analysis: r.image_hash
-        ? state.item_image_analysis.find((a) => a.image_hash === r.image_hash) || null
-        : null,
+      reporter_name: r.reporter_name || profileMap.get(r.reporter_id) || 'Campus Member',
+      image_analysis: r.image_hash ? analysisMap.get(r.image_hash) || null : null,
     }));
   }
 
   async getLostReportById(id: string): Promise<LostReport | null> {
-    const all = await this.listLostReports();
-    return all.find((r) => r.id === id) || null;
+    const sb = await this.getSupabase();
+    if (sb) {
+      const { data } = await sb.from('lost_reports').select('*').eq('id', id).maybeSingle();
+      if (!data) return null;
+      const row = data as LostReport;
+      const [profile, analysis] = await Promise.all([
+        this.getProfileById(row.reporter_id),
+        row.image_hash ? this.getImageAnalysisByHash(row.image_hash) : Promise.resolve(null),
+      ]);
+      return {
+        ...row,
+        reporter_name: profile?.full_name || 'Campus Member',
+        image_analysis: analysis,
+      };
+    }
+    const state = this.loadLocalState();
+    const found = state.lost_reports.find((r) => r.id === id);
+    if (!found) return null;
+    const profile = state.profiles.find((p) => p.id === found.reporter_id);
+    const analysis = found.image_hash
+      ? state.item_image_analysis.find((a) => a.image_hash === found.image_hash) || null
+      : null;
+    return {
+      ...found,
+      reporter_name: found.reporter_name || profile?.full_name || 'Campus Member',
+      image_analysis: analysis,
+    };
   }
 
   async updateLostReportStatus(id: string, status: LostReport['status']): Promise<void> {
@@ -590,40 +772,69 @@ class DatabaseStore {
     return full;
   }
 
-  async listFoundReports(): Promise<FoundReport[]> {
+  async listFoundReports(limit?: number, offset = 0): Promise<FoundReport[]> {
     const sb = await this.getSupabase();
     if (sb) {
-      const { data } = await sb
-        .from('found_reports')
-        .select('*')
-        .order('created_at', { ascending: false });
+      let query = sb.from('found_reports').select('*').order('created_at', { ascending: false });
+      if (typeof limit === 'number') {
+        query = query.range(offset, offset + limit - 1);
+      }
+      const [{ data }, profiles, analyses] = await Promise.all([
+        query,
+        this.listProfiles(),
+        this.listImageAnalyses(),
+      ]);
       const rows = (data || []) as FoundReport[];
-      const profiles = await this.listProfiles();
-      const analyses = await this.listImageAnalyses();
+      const profileMap = new Map(profiles.map((p) => [p.id, p.full_name]));
+      const analysisMap = new Map(analyses.map((a) => [a.image_hash, a]));
       return rows.map((r) => ({
         ...r,
-        reporter_name: profiles.find((p) => p.id === r.reporter_id)?.full_name || 'Campus Member',
-        image_analysis: r.image_hash
-          ? analyses.find((a) => a.image_hash === r.image_hash) || null
-          : null,
+        reporter_name: profileMap.get(r.reporter_id) || 'Campus Member',
+        image_analysis: r.image_hash ? analysisMap.get(r.image_hash) || null : null,
       }));
     }
     const state = this.loadLocalState();
-    return state.found_reports.map((r) => ({
+    const profileMap = new Map(state.profiles.map((p) => [p.id, p.full_name]));
+    const analysisMap = new Map(state.item_image_analysis.map((a) => [a.image_hash, a]));
+    const slice =
+      typeof limit === 'number'
+        ? state.found_reports.slice(offset, offset + limit)
+        : state.found_reports;
+    return slice.map((r) => ({
       ...r,
-      reporter_name:
-        r.reporter_name ||
-        state.profiles.find((p) => p.id === r.reporter_id)?.full_name ||
-        'Campus Member',
-      image_analysis: r.image_hash
-        ? state.item_image_analysis.find((a) => a.image_hash === r.image_hash) || null
-        : null,
+      reporter_name: r.reporter_name || profileMap.get(r.reporter_id) || 'Campus Member',
+      image_analysis: r.image_hash ? analysisMap.get(r.image_hash) || null : null,
     }));
   }
 
   async getFoundReportById(id: string): Promise<FoundReport | null> {
-    const all = await this.listFoundReports();
-    return all.find((r) => r.id === id) || null;
+    const sb = await this.getSupabase();
+    if (sb) {
+      const { data } = await sb.from('found_reports').select('*').eq('id', id).maybeSingle();
+      if (!data) return null;
+      const row = data as FoundReport;
+      const [profile, analysis] = await Promise.all([
+        this.getProfileById(row.reporter_id),
+        row.image_hash ? this.getImageAnalysisByHash(row.image_hash) : Promise.resolve(null),
+      ]);
+      return {
+        ...row,
+        reporter_name: profile?.full_name || 'Campus Member',
+        image_analysis: analysis,
+      };
+    }
+    const state = this.loadLocalState();
+    const found = state.found_reports.find((r) => r.id === id);
+    if (!found) return null;
+    const profile = state.profiles.find((p) => p.id === found.reporter_id);
+    const analysis = found.image_hash
+      ? state.item_image_analysis.find((a) => a.image_hash === found.image_hash) || null
+      : null;
+    return {
+      ...found,
+      reporter_name: found.reporter_name || profile?.full_name || 'Campus Member',
+      image_analysis: analysis,
+    };
   }
 
   async updateFoundReportStatus(id: string, status: FoundReport['status']): Promise<void> {
@@ -693,23 +904,32 @@ class DatabaseStore {
     return created;
   }
 
-  async listMatches(): Promise<PotentialMatch[]> {
+  async listMatches(limit?: number, offset = 0): Promise<PotentialMatch[]> {
     const sb = await this.getSupabase();
     if (sb) {
-      const { data } = await sb
+      let query = sb
         .from('potential_matches')
         .select('*')
         .order('match_score', { ascending: false });
+      if (typeof limit === 'number') {
+        query = query.range(offset, offset + limit - 1);
+      }
+      const { data } = await query;
       return (data || []) as PotentialMatch[];
     }
-    return [...this.loadLocalState().potential_matches].sort(
+    const sorted = [...this.loadLocalState().potential_matches].sort(
       (a, b) => b.match_score - a.match_score
     );
+    return typeof limit === 'number' ? sorted.slice(offset, offset + limit) : sorted;
   }
 
   async getMatchById(id: string): Promise<PotentialMatch | null> {
-    const list = await this.listMatches();
-    return list.find((m) => m.id === id) || null;
+    const sb = await this.getSupabase();
+    if (sb) {
+      const { data } = await sb.from('potential_matches').select('*').eq('id', id).maybeSingle();
+      return (data as PotentialMatch | null) || null;
+    }
+    return this.loadLocalState().potential_matches.find((m) => m.id === id) || null;
   }
 
   async updateMatchStatus(id: string, status: PotentialMatch['status']): Promise<void> {
@@ -780,13 +1000,54 @@ class DatabaseStore {
   }
 
   async getVerificationSessionByMatchId(matchId: string): Promise<VerificationSessionPublic | null> {
+    const sb = await this.getSupabase();
+    if (sb) {
+      const { data } = await sb
+        .from('verification_sessions')
+        .select('*')
+        .eq('match_id', matchId)
+        .maybeSingle();
+      if (!data) return null;
+      return this.hydrateVerificationSession(sb, data as StoredVerificationSessionRow);
+    }
     const sessions = await this.listVerificationSessions();
     return sessions.find((s) => s.match_id === matchId) || null;
   }
 
   async getVerificationSessionById(sessionId: string): Promise<VerificationSessionPublic | null> {
+    const sb = await this.getSupabase();
+    if (sb) {
+      const { data } = await sb
+        .from('verification_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (!data) return null;
+      return this.hydrateVerificationSession(sb, data as StoredVerificationSessionRow);
+    }
     const sessions = await this.listVerificationSessions();
     return sessions.find((s) => s.id === sessionId) || null;
+  }
+
+  private async hydrateVerificationSession(
+    sb: SupabaseClient,
+    row: StoredVerificationSessionRow
+  ): Promise<VerificationSessionPublic> {
+    const [{ data: questions }, { data: answers }, profile] = await Promise.all([
+      sb
+        .from('verification_questions')
+        .select('id, session_id, question_order, question_text')
+        .eq('session_id', row.id)
+        .order('question_order', { ascending: true }),
+      sb.from('verification_answers').select('*').eq('session_id', row.id),
+      this.getProfileById(row.claimant_id),
+    ]);
+    return {
+      ...row,
+      claimant_name: profile?.full_name || 'Campus Member',
+      questions: (questions || []) as VerificationSessionPublic['questions'],
+      answers: (answers || []) as VerificationAnswerRecord[],
+    };
   }
 
   async getVerificationQuestionsInternal(sessionId: string): Promise<VerificationQuestionInternal[]> {
@@ -815,28 +1076,53 @@ class DatabaseStore {
           this.listProfiles(),
         ]);
 
+      const profileMap = new Map(profiles.map((p) => [p.id, p.full_name]));
+      const questionsBySession = new Map<string, VerificationSessionPublic['questions']>();
+      for (const q of (questions || []) as VerificationSessionPublic['questions']) {
+        const list = questionsBySession.get(q.session_id) || [];
+        list.push(q);
+        questionsBySession.set(q.session_id, list);
+      }
+      const answersBySession = new Map<string, VerificationAnswerRecord[]>();
+      for (const a of (answers || []) as VerificationAnswerRecord[]) {
+        const list = answersBySession.get(a.session_id) || [];
+        list.push(a);
+        answersBySession.set(a.session_id, list);
+      }
+
       return ((sessions || []) as StoredVerificationSessionRow[]).map((s) => ({
         ...s,
-        claimant_name: profiles.find((p) => p.id === s.claimant_id)?.full_name || 'Campus Member',
-        questions: ((questions || []) as VerificationSessionPublic['questions'])
-          .filter((q) => q.session_id === s.id)
-          .sort((a, b) => a.question_order - b.question_order),
-        answers: ((answers || []) as VerificationAnswerRecord[]).filter(
-          (a) => a.session_id === s.id
+        claimant_name: profileMap.get(s.claimant_id) || 'Campus Member',
+        questions: (questionsBySession.get(s.id) || []).sort(
+          (a, b) => a.question_order - b.question_order
         ),
+        answers: answersBySession.get(s.id) || [],
       }));
     }
 
     const state = this.loadLocalState();
+    const profileMap = new Map(state.profiles.map((p) => [p.id, p.full_name]));
+    const questionsBySession = new Map<string, VerificationSessionPublic['questions']>();
+    for (const q of state.verification_questions) {
+      const { expected_answer_summary: _exp, ...pub } = q;
+      const list = questionsBySession.get(q.session_id) || [];
+      list.push(pub);
+      questionsBySession.set(q.session_id, list);
+    }
+    const answersBySession = new Map<string, VerificationAnswerRecord[]>();
+    for (const a of state.verification_answers) {
+      const list = answersBySession.get(a.session_id) || [];
+      list.push(a);
+      answersBySession.set(a.session_id, list);
+    }
+
     return state.verification_sessions.map((s) => ({
       ...s,
-      claimant_name:
-        state.profiles.find((p) => p.id === s.claimant_id)?.full_name || 'Campus Member',
-      questions: state.verification_questions
-        .filter((q) => q.session_id === s.id)
-        .sort((a, b) => a.question_order - b.question_order)
-        .map(({ expected_answer_summary: _exp, ...pub }) => pub),
-      answers: state.verification_answers.filter((a) => a.session_id === s.id),
+      claimant_name: profileMap.get(s.claimant_id) || 'Campus Member',
+      questions: (questionsBySession.get(s.id) || []).sort(
+        (a, b) => a.question_order - b.question_order
+      ),
+      answers: answersBySession.get(s.id) || [],
     }));
   }
 

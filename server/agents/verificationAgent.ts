@@ -1,6 +1,7 @@
-import { ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type, type GoogleGenAI } from '@google/genai';
+import { z } from 'zod';
 import { config } from '../config.ts';
-import { db } from '../db.ts';
+import { db, type DatabaseStore } from '../db.ts';
 import { getGeminiClient, withGeminiRetry } from '../geminiClient.ts';
 import {
   evaluateAnswerDeterministic,
@@ -14,14 +15,43 @@ import type {
   VerificationSessionPublic,
 } from '../../src/shared/types.ts';
 
+const generatedQuestionsSchema = z
+  .array(
+    z.object({
+      question_order: z.number().optional(),
+      question_text: z.string().trim().min(3),
+      expected_answer_summary: z.string().trim().optional().default(''),
+    })
+  )
+  .min(1);
+
+const geminiEvalResponseSchema = z.object({
+  overall_verdict: z.enum(['high_confidence', 'uncertain', 'mismatch', 'suspicious']),
+  overall_confidence: z.number().min(0).max(1),
+  summary: z.string().trim().optional().default(''),
+  per_question: z
+    .array(
+      z.object({
+        question_id: z.string(),
+        is_match: z.boolean(),
+        confidence: z.number().min(0).max(1),
+        evaluation_note: z.string().trim().optional().default(''),
+      })
+    )
+    .optional()
+    .default([]),
+});
+
 export async function generatePrivateVerificationQuestions(
   lostReport: LostReport,
   match: PotentialMatch,
-  claimantId: string
+  claimantId: string,
+  store: DatabaseStore = db,
+  aiClient?: GoogleGenAI | null
 ): Promise<{ session: VerificationSessionPublic; aiMode: 'gemini' | 'demo-mock'; durationMs: number }> {
   const start = Date.now();
   const privateDetails = lostReport.private_verification_details || lostReport.distinctive_features;
-  const ai = getGeminiClient();
+  const ai = aiClient !== undefined ? aiClient : getGeminiClient();
 
   let generatedQuestions: Array<{
     question_order: number;
@@ -63,15 +93,14 @@ CRITICAL RULES:
         })
       );
 
-      const parsed = JSON.parse((response.text ?? '[]').trim());
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        generatedQuestions = parsed.slice(0, 3).map((q, idx) => ({
-          question_order: idx + 1,
-          question_text: String(q.question_text || ''),
-          expected_answer_summary: String(q.expected_answer_summary || privateDetails),
-        }));
-        aiMode = 'gemini';
-      }
+      const rawJson = JSON.parse((response.text ?? '[]').trim());
+      const parsed = generatedQuestionsSchema.parse(rawJson);
+      generatedQuestions = parsed.slice(0, 3).map((q, idx) => ({
+        question_order: idx + 1,
+        question_text: q.question_text,
+        expected_answer_summary: q.expected_answer_summary || privateDetails,
+      }));
+      aiMode = 'gemini';
     } catch {
       // Transient Gemini outage falls back to deterministic question generation below
     }
@@ -85,7 +114,7 @@ CRITICAL RULES:
     aiMode = 'demo-mock';
   }
 
-  const session = await db.createVerificationSession({
+  const session = await store.createVerificationSession({
     match_id: match.id,
     claimant_id: claimantId,
     questions: generatedQuestions,
@@ -99,7 +128,8 @@ export async function evaluateVerificationSubmission(
   session: VerificationSessionPublic,
   questionsInternal: VerificationQuestionInternal[],
   submittedAnswers: Array<{ question_id: string; answer_text: string }>,
-  lostReport: LostReport
+  lostReport: LostReport,
+  aiClient?: GoogleGenAI | null
 ): Promise<{
   verdict: VerificationSessionPublic['ai_evaluation_verdict'];
   confidence: number;
@@ -110,7 +140,7 @@ export async function evaluateVerificationSubmission(
   durationMs: number;
 }> {
   const start = Date.now();
-  const ai = getGeminiClient();
+  const ai = aiClient !== undefined ? aiClient : getGeminiClient();
   const privateDetails = lostReport.private_verification_details || '';
 
   if (ai) {
@@ -169,40 +199,35 @@ Rules:
         })
       );
 
-      const parsed = JSON.parse((response.text ?? '{}').trim());
-      const validVerdicts = new Set(['high_confidence', 'uncertain', 'mismatch', 'suspicious']);
-      const verdict = validVerdicts.has(parsed.overall_verdict)
-        ? (parsed.overall_verdict as VerificationSessionPublic['ai_evaluation_verdict'])
-        : 'uncertain';
+      const rawJson = JSON.parse((response.text ?? '{}').trim());
+      const parsed = geminiEvalResponseSchema.parse(rawJson);
 
       const evaluatedAnswers: Array<Omit<VerificationAnswerRecord, 'id' | 'submitted_at'>> =
         questionsInternal.map((q) => {
           const sub = submittedAnswers.find((a) => a.question_id === q.id);
-          const evalItem = Array.isArray(parsed.per_question)
-            ? parsed.per_question.find((p: { question_id?: string }) => p.question_id === q.id)
-            : null;
+          const evalItem = parsed.per_question.find((p) => p.question_id === q.id);
           return {
             session_id: session.id,
             question_id: q.id,
             answer_text: sub?.answer_text || '',
             is_match: typeof evalItem?.is_match === 'boolean' ? evalItem.is_match : null,
-            confidence: Number(evalItem?.confidence ?? 0.5),
-            evaluation_note: String(
-              evalItem?.evaluation_note || 'Evaluated by Gemini Verification Agent.'
-            ),
+            confidence: Number((evalItem?.confidence ?? 0.5).toFixed(2)),
+            evaluation_note:
+              evalItem?.evaluation_note || 'Evaluated by Gemini Verification Agent.',
           };
         });
 
       const nextStatus: VerificationSessionPublic['status'] =
-        verdict === 'mismatch' || verdict === 'suspicious' ? 'flagged_dispute' : 'under_review';
+        parsed.overall_verdict === 'mismatch' || parsed.overall_verdict === 'suspicious'
+          ? 'flagged_dispute'
+          : 'under_review';
 
       return {
-        verdict,
-        confidence: Number(Math.min(1, Math.max(0, parsed.overall_confidence ?? 0.5)).toFixed(2)),
-        summary: String(
+        verdict: parsed.overall_verdict,
+        confidence: Number(parsed.overall_confidence.toFixed(2)),
+        summary:
           parsed.summary ||
-            'Verification evaluated. Requires authorized campus staff review before release.'
-        ),
+          'Verification evaluated. Requires authorized campus staff review before release.',
         nextStatus,
         evaluatedAnswers,
         aiMode: 'gemini',

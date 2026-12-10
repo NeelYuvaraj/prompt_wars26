@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Plus } from 'lucide-react';
 import { api } from '../lib/api';
+import { combineRecentReports } from '../lib/itemFilters';
 import { useAuth } from '../context/AuthContext';
 import { AgentActivityPanel } from '../components/AgentActivityPanel';
 import type {
@@ -53,30 +54,7 @@ export function DashboardPage() {
     };
   }, [user]);
 
-  const recentReports = [
-    ...lost.map((l) => ({
-      id: l.id,
-      type: 'lost' as const,
-      title: l.item_name,
-      category: l.category,
-      location: l.location,
-      status: l.status,
-      is_demo: l.is_demo,
-      date: l.created_at,
-    })),
-    ...found.map((f) => ({
-      id: f.id,
-      type: 'found' as const,
-      title: f.item_name,
-      category: f.category,
-      location: f.location,
-      status: f.status,
-      is_demo: f.is_demo,
-      date: f.created_at,
-    })),
-  ]
-    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
-    .slice(0, 6);
+  const recentReports = combineRecentReports(lost, found, 6);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
@@ -174,7 +152,7 @@ export function DashboardPage() {
                       {item.is_demo && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-slate-500">Demo record</span>
+                          <span className="text-slate-400">Demo record</span>
                         </>
                       )}
                     </div>

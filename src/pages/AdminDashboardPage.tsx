@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Bar,
@@ -12,6 +12,8 @@ import {
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { AgentActivityPanel } from '../components/AgentActivityPanel';
+import { StatusBanner } from '../components/StatusBanner';
+import { AdminVerificationCard, type AdminSessionItem } from '../components/AdminVerificationCard';
 import type {
   AgentExecutionLog,
   FoundReport,
@@ -20,10 +22,10 @@ import type {
   PotentialMatch,
   RecoveryRecord,
   UserProfile,
-  VerificationSessionPublic,
 } from '../shared/types';
 
-type AdminTab = 'verifications' | 'reports' | 'users' | 'recoveries' | 'logs';
+type AdminTab = 'verifications' | 'reports' | 'recoveries' | 'users' | 'logs';
+const TAB_ORDER: AdminTab[] = ['verifications', 'reports', 'recoveries', 'users', 'logs'];
 
 export function AdminDashboardPage() {
   const { user, refreshUnreadCount } = useAuth();
@@ -39,13 +41,7 @@ export function AdminDashboardPage() {
     lost_reports: LostReport[];
     found_reports: FoundReport[];
     matches: PotentialMatch[];
-    sessions: Array<
-      VerificationSessionPublic & {
-        item_name: string;
-        storage_location: string;
-        owner_private_details: string;
-      }
-    >;
+    sessions: AdminSessionItem[];
     recovery_records: RecoveryRecord[];
     logs: AgentExecutionLog[];
   } | null>(null);
@@ -100,6 +96,21 @@ export function AdminDashboardPage() {
     }
   };
 
+  const handleTabKeyDown = (e: React.KeyboardEvent, currentKey: AdminTab) => {
+    const idx = TAB_ORDER.indexOf(currentKey);
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = TAB_ORDER[(idx + 1) % TAB_ORDER.length];
+      setTab(next);
+      document.getElementById(`admin-tab-${next}`)?.focus();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const prev = TAB_ORDER[(idx - 1 + TAB_ORDER.length) % TAB_ORDER.length];
+      setTab(prev);
+      document.getElementById(`admin-tab-${prev}`)?.focus();
+    }
+  };
+
   if (!user || (user.role !== 'admin' && user.role !== 'staff')) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12 text-center space-y-4">
@@ -145,29 +156,13 @@ export function AdminDashboardPage() {
         </div>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="bg-rose-500/10 border border-rose-500/30 text-rose-200 px-4 py-3 rounded-lg text-sm"
-        >
-          {error}
-        </div>
-      )}
-
-      {feedback && (
-        <div
-          role="status"
-          className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 px-4 py-3 rounded-lg text-sm"
-        >
-          {feedback}
-        </div>
-      )}
+      <StatusBanner variant="error" message={error} />
+      <StatusBanner variant="success" message={feedback} />
 
       {loading || !data ? (
         <div className="h-64 bg-[#111319] border border-white/[0.08] rounded-xl animate-pulse" />
       ) : (
         <>
-          {/* KPI Strip + Chart */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-4">
               <div className="bg-[#111319] border border-white/[0.08] rounded-xl p-4">
@@ -222,7 +217,6 @@ export function AdminDashboardPage() {
             </div>
           </div>
 
-          {/* Section Tabs */}
           <div
             role="tablist"
             aria-label="Admin sections"
@@ -239,9 +233,13 @@ export function AdminDashboardPage() {
             ).map(([key, label]) => (
               <button
                 key={key}
+                id={`admin-tab-${key}`}
                 type="button"
                 role="tab"
                 aria-selected={tab === key}
+                aria-controls={`admin-panel-${key}`}
+                tabIndex={tab === key ? 0 : -1}
+                onKeyDown={(e) => handleTabKeyDown(e, key)}
                 onClick={() => setTab(key)}
                 className={`px-3.5 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors ${
                   tab === key ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
@@ -252,117 +250,49 @@ export function AdminDashboardPage() {
             ))}
           </div>
 
-          {/* Tab Panels */}
           {tab === 'verifications' && (
-            <div className="space-y-4">
-              {data.sessions.map((s) => (
-                <div
-                  key={s.id}
-                  className="bg-[#111319] border border-white/[0.08] rounded-xl p-5 space-y-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                      <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
-                        <span>Status: {s.status.replace('_', ' ')}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>Claimant: {s.claimant_name}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>Desk: {s.storage_location}</span>
-                      </div>
-                      <h2 className="text-base font-semibold text-white mt-0.5">{s.item_name}</h2>
-                    </div>
-                    <div className="text-xs font-mono text-indigo-300 tabular-nums">
-                      AI Verdict: {s.ai_evaluation_verdict} ({Math.round(s.ai_confidence * 100)}%)
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 bg-[#090A0D] border border-indigo-500/25 rounded-lg text-xs space-y-1">
-                    <div className="text-indigo-300 font-semibold">
-                      Confidential Owner Reference (Staff/Admin Only)
-                    </div>
-                    <p className="text-slate-200">{s.owner_private_details || 'Not provided'}</p>
-                  </div>
-
-                  <div className="space-y-2">
-                    {s.questions.map((q) => {
-                      const ans = s.answers.find((a) => a.question_id === q.id);
-                      return (
-                        <div
-                          key={q.id}
-                          className="p-3 bg-[#0D0F14] border border-white/[0.06] rounded-lg text-xs space-y-1"
-                        >
-                          <div className="text-slate-300 font-medium">
-                            Q{q.question_order}. {q.question_text}
-                          </div>
-                          <div className="text-slate-400">
-                            Claimant Answer:{' '}
-                            <span className="text-white">
-                              {ans ? ans.answer_text : 'Awaiting claimant response'}
-                            </span>
-                          </div>
-                          {ans && (
-                            <div className="text-slate-500">
-                              Evaluation: {ans.evaluation_note} ({Math.round(ans.confidence * 100)}%)
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {s.status !== 'approved' && s.status !== 'rejected' && (
-                    <div className="pt-2 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center gap-3">
-                      <input
-                        type="text"
-                        aria-label={`Reviewer notes for ${s.item_name}`}
-                        value={notesMap[s.id] || ''}
-                        onChange={(e) =>
-                          setNotesMap((prev) => ({ ...prev, [s.id]: e.target.value }))
-                        }
-                        placeholder="Add handover or dispute notes..."
-                        className="flex-1 px-3 py-2 text-xs bg-[#090A0D] border border-white/[0.12] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                      />
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleDecision(s.id, 'approve_recovery')}
-                          className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg whitespace-nowrap"
-                        >
-                          Approve &amp; Complete Recovery
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDecision(s.id, 'flag_dispute')}
-                          className="px-3.5 py-2 text-xs font-medium bg-amber-600/20 hover:bg-amber-600/30 text-amber-200 border border-amber-500/30 rounded-lg whitespace-nowrap"
-                        >
-                          Flag Dispute
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDecision(s.id, 'reject')}
-                          className="px-3.5 py-2 text-xs font-medium bg-rose-600/20 hover:bg-rose-600/30 text-rose-200 border border-rose-500/30 rounded-lg whitespace-nowrap"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    </div>
-                  )}
+            <div
+              id="admin-panel-verifications"
+              role="tabpanel"
+              aria-labelledby="admin-tab-verifications"
+              className="space-y-4"
+            >
+              {data.sessions.length === 0 ? (
+                <div className="bg-[#111319] border border-white/[0.08] rounded-xl p-6 text-sm text-slate-400">
+                  No verification claims pending or recorded yet.
                 </div>
-              ))}
+              ) : (
+                data.sessions.map((s) => (
+                  <AdminVerificationCard
+                    key={s.id}
+                    session={s}
+                    notes={notesMap[s.id] || ''}
+                    onNotesChange={(val) =>
+                      setNotesMap((prev) => ({ ...prev, [s.id]: val }))
+                    }
+                    onDecision={(sessionId, decision) => void handleDecision(sessionId, decision)}
+                  />
+                ))
+              )}
             </div>
           )}
 
           {tab === 'reports' && (
-            <div className="bg-[#111319] border border-white/[0.08] rounded-xl overflow-x-auto">
+            <div
+              id="admin-panel-reports"
+              role="tabpanel"
+              aria-labelledby="admin-tab-reports"
+              className="bg-[#111319] border border-white/[0.08] rounded-xl overflow-x-auto"
+            >
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-white/[0.08] text-slate-400">
                   <tr>
-                    <th className="py-3 px-4">Type</th>
-                    <th className="py-3 px-4">Item</th>
-                    <th className="py-3 px-4">Category</th>
-                    <th className="py-3 px-4">Location</th>
-                    <th className="py-3 px-4">Reporter</th>
-                    <th className="py-3 px-4">Status</th>
+                    <th scope="col" className="py-3 px-4">Type</th>
+                    <th scope="col" className="py-3 px-4">Item</th>
+                    <th scope="col" className="py-3 px-4">Category</th>
+                    <th scope="col" className="py-3 px-4">Location</th>
+                    <th scope="col" className="py-3 px-4">Reporter</th>
+                    <th scope="col" className="py-3 px-4">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.06]">
@@ -400,7 +330,12 @@ export function AdminDashboardPage() {
           )}
 
           {tab === 'recoveries' && (
-            <div className="bg-[#111319] border border-white/[0.08] rounded-xl divide-y divide-white/[0.06]">
+            <div
+              id="admin-panel-recoveries"
+              role="tabpanel"
+              aria-labelledby="admin-tab-recoveries"
+              className="bg-[#111319] border border-white/[0.08] rounded-xl divide-y divide-white/[0.06]"
+            >
               {data.recovery_records.length === 0 ? (
                 <div className="p-6 text-sm text-slate-400">No completed recoveries yet.</div>
               ) : (
@@ -422,14 +357,19 @@ export function AdminDashboardPage() {
           )}
 
           {tab === 'users' && (
-            <div className="bg-[#111319] border border-white/[0.08] rounded-xl overflow-x-auto">
+            <div
+              id="admin-panel-users"
+              role="tabpanel"
+              aria-labelledby="admin-tab-users"
+              className="bg-[#111319] border border-white/[0.08] rounded-xl overflow-x-auto"
+            >
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-white/[0.08] text-slate-400">
                   <tr>
-                    <th className="py-3 px-4">Name</th>
-                    <th className="py-3 px-4">Email</th>
-                    <th className="py-3 px-4">Department</th>
-                    <th className="py-3 px-4">Role</th>
+                    <th scope="col" className="py-3 px-4">Name</th>
+                    <th scope="col" className="py-3 px-4">Email</th>
+                    <th scope="col" className="py-3 px-4">Department</th>
+                    <th scope="col" className="py-3 px-4">Role</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.06]">
@@ -466,7 +406,15 @@ export function AdminDashboardPage() {
             </div>
           )}
 
-          {tab === 'logs' && <AgentActivityPanel logs={data.logs} />}
+          {tab === 'logs' && (
+            <div
+              id="admin-panel-logs"
+              role="tabpanel"
+              aria-labelledby="admin-tab-logs"
+            >
+              <AgentActivityPanel logs={data.logs} />
+            </div>
+          )}
         </>
       )}
     </div>

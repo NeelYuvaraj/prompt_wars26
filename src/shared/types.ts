@@ -243,7 +243,10 @@ export interface PlatformStats {
 export interface SystemCapabilities {
   ai_mode: 'gemini' | 'demo-mock';
   gemini_model: string;
-  persistence_mode: 'supabase' | 'local-demo-db';
+  persistence_mode: 'supabase' | 'local-demo-db' | 'unconfigured';
+  supabase_configured?: boolean;
   supabase_needs_migration?: boolean;
+  supabase_missing_tables?: string[];
+  supabase_error?: string | null;
   match_threshold: number;
 }
